@@ -16,11 +16,12 @@ Claude Code setup for any Openbravo ERP / Retail project. It makes Claude a loca
 One install per Openbravo instance. The same kit folder can be installed into as many instances as you like.
 
 ### 1. Get the kit onto the machine
-The kit is a plain folder (about 400 KB). Copy it, without Python caches:
 ```bash
-tar czf openbravo-claude-starter.tgz --exclude=__pycache__ openbravo-claude-starter   # on the machine that has it
-tar xzf openbravo-claude-starter.tgz -C ~/tools                                        # on the new machine
+git clone https://github.com/rajit-promantia/openbravo-claude-starter.git ~/tools/openbravo-claude-starter
 ```
+The repo is private: you need access, and git asks for your GitHub login (use a personal access token as the password,
+or SSH: `git@github.com:rajit-promantia/openbravo-claude-starter.git`). Without access, copy the folder instead
+(about 400 KB): `tar czf kit.tgz --exclude=__pycache__ --exclude=.git openbravo-claude-starter`, then `tar xzf kit.tgz -C ~/tools`.
 
 ### 2. Prerequisites
 - Linux (Tomcat process detection), Python 3.9+ (standard library only), Claude Code.
@@ -71,7 +72,8 @@ Claude asks before anything destructive (deletes, git history rewrites, DB drops
 answer each prompt. Core and vendor files cannot be edited at all; changes go into custom modules.
 
 ### 6. Updating the kit
-Copy the newer kit folder over the old one and rerun the same `install.py` command. Generated files are refreshed;
+`git -C ~/tools/openbravo-claude-starter pull` (or copy the newer folder over the old one), then rerun the same
+`install.py` command. Generated files are refreshed;
 `module-roles.md`, `docs/ob/architecture.md` and `docs/ob/changes/` are never overwritten.
 
 ### 7. When to rescan (`/ob-map`)
