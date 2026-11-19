@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+# local notes for developing the kit (name client projects and machine paths): kept out of the repo
+handoff-openbravo-claude-starter.md
+docs/superpowers/
