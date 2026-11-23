@@ -35,12 +35,13 @@ Follow the `/ob-setup` skill, step 1 (doctor). One problem at a time, fix only w
   (set in the Module window of the backoffice). Note it now; it matters for the first change, not for setup.
 
 ## 5. First build and start
-Ask once whether the developer uses Eclipse. If yes, do the build below, then follow `/ob-eclipse` and let
-Eclipse start the server instead of `ob_deploy.py tomcat start`. If no, go on; they can run `/ob-eclipse` later.
+Check `server_mode` (`ob_deploy.py mode`). If install could not ask, ask the user now: **standalone** (Claude runs Tomcat;
+no Eclipse needed, any IDE can attach to port 8000) or **eclipse** (Eclipse's server runs it). Set it with
+`ob_deploy.py mode <choice>`. For eclipse, do the build below, then follow `/ob-eclipse` and let Eclipse start the server.
 - No database yet: `/ob-setup` step 3 (`ob_setup.py commands`) and run its commands one by one.
 - Webapp missing or the last build failed: `python3 .claude/openbravo/bin/ob_deploy.py ant smartbuild`. If it fails,
   read the summary, run the doctor again (it diagnoses JDK and missing-class errors) and fix the cause before going on.
-- Start: `ob_deploy.py tomcat start` (or the user restarts it in Eclipse when config says Eclipse owns Tomcat). Report
+- Start: `ob_deploy.py tomcat start` (server_mode eclipse: the user starts it in Eclipse). Report
   the URL and any new ERROR lines. Ask the user to log in once and confirm it works; open the POS too if the project has one.
 
 ## 6. Project context interview
@@ -73,5 +74,7 @@ Ask in two or three short rounds (not all at once), offering what you already fo
 Write answers as short bullets under each heading. Unknown → `?` plus who might know; not relevant → `n/a`.
 
 ## 7. Hand over
+When items 4 and 5 are done (the user confirmed the login), run `python3 .claude/openbravo/bin/ob_status.py --done`.
+Until then, and while any other item is open, every session starts with a reminder to run /ob-start.
 Report: the six items with their state, open problems, and anything that needs someone else (access, a DB dump,
 an answer). End with the next move: "Give me a ticket or requirement and I'll start with /ob-customize."

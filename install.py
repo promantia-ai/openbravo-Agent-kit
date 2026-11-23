@@ -2,7 +2,11 @@
 """Install the Openbravo Claude starter pack into an instance and run the first scan.
 
   python3 install.py <instance root> [--custom-prefix PREFIX ...] [--catalina-home DIR] [--java-home DIR]
-                     [--custom PATH ...] [--openbravo PATH]
+                     [--server-mode standalone|eclipse] [--custom PATH ...] [--openbravo PATH]
+
+--server-mode: who runs Tomcat. standalone = Claude builds, starts and restarts it (no Eclipse needed); eclipse = Eclipse's
+server runs it and Claude never starts/stops it. Asked interactively when not given; change later with
+`ob_deploy.py mode`.
 
 One install = one instance: install into the Openbravo root (folder with src-core/ and build.xml) and start `claude` there.
 Repos that modules/ links into are found automatically. --custom/--openbravo keep the v1 layout working.
@@ -23,13 +27,15 @@ IMPORT_LINE = "@.claude/openbravo/rules.md"
 GUARD_CMD = 'python3 "$CLAUDE_PROJECT_DIR/.claude/openbravo/bin/guard_core.py"'
 BASH_GUARD_CMD = 'python3 "$CLAUDE_PROJECT_DIR/.claude/openbravo/bin/guard_bash.py"'
 SYNC_CMD = 'python3 "$CLAUDE_PROJECT_DIR/.claude/openbravo/bin/ob_sync.py"'
+STATUS_CMD = 'python3 "$CLAUDE_PROJECT_DIR/.claude/openbravo/bin/ob_status.py"'
 HOOKS = [("PreToolUse", "Edit|Write|MultiEdit|NotebookEdit", GUARD_CMD),
          ("PreToolUse", "Bash", BASH_GUARD_CMD),
-         ("PostToolUse", "Edit|Write|MultiEdit", SYNC_CMD)]
+         ("PostToolUse", "Edit|Write|MultiEdit", SYNC_CMD),
+         ("SessionStart", "startup|resume", STATUS_CMD)]  # reminds until /ob-start is finished
 # DB-changing ant targets are deliberately absent: the Bash guard asks for them every time (also via ob_deploy.py ant).
 ALLOW = ["Bash(python3 .claude/openbravo/bin/ob_scan.py:*)", "Bash(python3 .claude/openbravo/bin/ob_deploy.py:*)",
          "Bash(python3 .claude/openbravo/bin/ob_setup.py check:*)", "Bash(python3 .claude/openbravo/bin/ob_setup.py export:*)",
-         "Bash(python3 .claude/openbravo/bin/ob_eclipse.py check:*)",
+         "Bash(python3 .claude/openbravo/bin/ob_eclipse.py check:*)", "Bash(python3 .claude/openbravo/bin/ob_status.py:*)",
          "Bash(ant smartbuild:*)", "Bash(ant compile.development:*)", "Bash(ant compile.web:*)"]
 REMOVED_ALLOW = ["Bash(ant export.database:*)", "Bash(ant update.database:*)"]  # granted by v1
 LOCAL_PATHS = [".claude/openbravo/", ".claude/skills/ob-*/", ".claude/agents/ob-*.md", ".claude/settings.local.json",
@@ -134,6 +140,8 @@ def main():
     ap.add_argument("--catalina-home", help="Tomcat this instance deploys to (else $CATALINA_HOME)")
     ap.add_argument("--catalina-base")
     ap.add_argument("--java-home", help="JDK for ant/Tomcat (else $JAVA_HOME)")
+    ap.add_argument("--server-mode", choices=["standalone", "eclipse"],
+                    help="who runs Tomcat (asked when omitted in a terminal; default standalone)")
     a = ap.parse_args()
     ws = Path(a.workspace).resolve()
     if not ws.is_dir():
@@ -193,7 +201,23 @@ def main():
             cmd += ["--" + flag.replace("_", "-"), str(Path(getattr(a, flag)).resolve())]
     subprocess.run(cmd, check=True)
     # repos that modules/ links into live outside the workspace: let Claude read (and, if custom, edit) them
-    cfg = json.loads((dest / "openbravo/config.json").read_text())
+    cfg_file = dest / "openbravo/config.json"
+    cfg = json.loads(cfg_file.read_text())
+    sys.path.insert(0, str(dest / "openbravo/bin"))
+    import ob_instance  # noqa: E402  (the copy just installed)
+    mode = a.server_mode or cfg.get("server_mode")
+    if not mode:
+        if sys.stdin.isatty():
+            mode = ob_instance.ask_server_mode("standalone")
+        else:
+            mode = "standalone"
+            print("server_mode: standalone (no terminal to ask; change with `ob_deploy.py mode eclipse`).")
+    if mode != cfg.get("server_mode"):
+        cfg["server_mode"] = mode
+        if cfg.get("instance"):
+            cfg["tomcat"] = ob_instance.runtime(cfg, cfg["instance"])
+        cfg_file.write_text(json.dumps(cfg, indent=2))
+    print(f"server_mode: {mode} ({ob_instance.SERVER_MODES[mode]})")
     repo_dirs = [p for p in (cfg.get("repos") or {}) if not Path(p).is_relative_to(ws)]
     if repo_dirs:
         merge_settings(local_settings, repo_dirs)

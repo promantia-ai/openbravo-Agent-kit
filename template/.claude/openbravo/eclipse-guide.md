@@ -7,12 +7,17 @@ Eclipse's workspace `.metadata`.
 
 ## Choose the Eclipse version
 Pick the **"Eclipse IDE for Enterprise Java and Web Developers"** package (it has the server tools, WTP). The version
-depends on the Java level your Openbravo release compiles for (`ob_eclipse.py check` prints it):
+depends on the **compiler compliance level** the instance ships in `.settings/org.eclipse.jdt.core.prefs`
+(`ob_eclipse.py check` prints it), not on the JDK:
 
-| Instance JDK | Eclipse |
+| Project compliance | Eclipse |
 |---|---|
-| 7 or older (older releases) | **2024-06 (4.32) or older**. Eclipse 4.33 (2024-09) removed compiler support for Java 7 and below. |
-| 8, 11, 17 | any current release |
+| 1.7 or older | **2024-06 (4.32) or older**. Eclipse 4.33 (2024-09) removed compiler support for Java 7 and below. |
+| 1.8 or newer | any current release |
+
+The compliance can be lower than the instance JDK (e.g. 1.8 on a Java 11 JDK). That is deliberate: keep it. Raising
+it to the JDK level can bring "package … is accessible from more than one module" errors from JARs that repackage
+`javax.*`. `check` reports a problem only when the compliance is *above* the JDK.
 
 Eclipse packages since 2020-09 run on their own bundled Java; the project's JDK is added separately (step 2 below), so
 an old project JDK is fine.
@@ -20,14 +25,18 @@ an old project JDK is fine.
 ## The Eclipse projects and how they connect
 Development uses four Eclipse projects, all shipped with their own `.project` and `.classpath`:
 
-| Folder | Project | Build path (from Openbravo's files) |
+| Folder | Project | Build path |
 |---|---|---|
-| instance root | `openbravo` | its `src`, every `modules/*/src`, generated sources, project references to **OpenbravoWAD** and **OpenbravoTrl** (from `.classpath.template`), and the JARs in `WebContent/WEB-INF/lib` |
-| `src-core` | `OpenbravoCore` | its own JARs; the web-deploy file packages it into `WEB-INF/lib` |
-| `src-wad` | `OpenbravoWAD` | → OpenbravoCore |
-| `src-trl` | `OpenbravoTrl` | → OpenbravoCore |
+| instance root | `openbravo` | `.classpath.template` (its `src`, generated sources, the project reference(s) it declares) + every `modules/*/src` + the JARs in `WebContent/WEB-INF/lib` (Web App Libraries) |
+| `src-core` | `OpenbravoCore` | its own `.classpath` |
+| `src-wad` | `OpenbravoWAD` | its own `.classpath` |
+| `src-trl` | `OpenbravoTrl` | its own `.classpath` |
 
-Import these four. `openbravo` reaches Core through WAD/Trl and `openbravo-core.jar`, so no extra Core entry is needed.
+Import these four. Which support project `openbravo` references (Core directly, or WAD/Trl) differs between releases;
+the kit never assumes it: `generate` takes whatever `.classpath.template` declares and `check` reports it.
+No JARs need adding by hand: the ant build copies `lib/runtime`, every `modules/*/lib/runtime` and the DB libraries into
+`WebContent/WEB-INF/lib`, which Eclipse picks up. Module `web/` folders are not source folders (they would only copy JS
+into `build/classes`, which is not served).
 `src-test` (OpenbravoTest) holds Openbravo's own tests and is not needed: don't import it.
 `ob_eclipse.py check` verifies the projects are present and the template's references are on `openbravo`'s build path;
 `generate` restores missing references.
@@ -44,9 +53,12 @@ Run `/ob-eclipse`, or the same steps by hand:
    `.classpath` and `.settings/org.eclipse.wst.common.component` from Openbravo's own templates plus every module, keeps
    entries you added, and backs the old files up under `.claude/openbravo/run/`.
 4. **Clicks in Eclipse**: `ob_eclipse.py steps` prints them with this instance's paths:
-   import the projects without copying them; import `config/eclipse/Openbravo-eclipse-prefs.epf` when your release ships
+   import only `openbravo` and the three support projects, without copying them (with "Search for nested projects" on,
+   leave `src-test` and anything under `modules/` unticked); import `config/eclipse/Openbravo-eclipse-prefs.epf` when your release ships
    it; add the JDK as the default JRE; add the Tomcat runtime; create the server, set start/stop timeouts to 240 s (the
-   45 s default is too short for Openbravo) and the team's heap size.
+   45 s default is too short for Openbravo) and its VM arguments. An Eclipse-run Tomcat ignores `CATALINA_OPTS` /
+   `JAVA_OPTS` (e.g. from `.bashrc`) and `bin/setenv.sh`; `steps` prints those options ready to paste, without debug
+   agents (Eclipse's Debug adds one) and without PermGen sizes the JDK no longer accepts.
 5. **Start it**: stop any Tomcat Claude started (`ob_deploy.py tomcat stop`), start the server in Debug, then
    `ob_eclipse.py verify` (finds Eclipse's served copy, `wtpwebapps/<context>`; `verify --apply` fills it from the ant
    build if it is missing) and rescan with `python3 .claude/openbravo/bin/ob_scan.py`. From then on Claude knows Eclipse
@@ -65,14 +77,19 @@ it went to the copy that is not being served. Keep Eclipse publishing on, and le
 | Other Java (new class, signature, annotations) | `/ob-deploy` builds; then restart the server in Eclipse |
 | AD in the UI / DB model | export / update through `/ob-deploy` (asks first); restart in Eclipse |
 
+After **any** ant build, press F5 on the `openbravo` project: Eclipse does not notice files ant regenerates (`src-gen`,
+`srcAD`, `build/javasqlc`) and keeps compiling and publishing the old ones until refreshed.
+
 ## Troubleshooting
 | Symptom | Fix |
 |---|---|
-| Build-path errors after modules were added or linked | Eclipse closed → `ob_eclipse.py check`, then `generate --apply`; refresh projects |
+| Build-path errors after modules were added or linked | ant build first (`/ob-deploy`: new modules' jars reach `WEB-INF/lib` only then); Eclipse closed → `ob_eclipse.py check`, `generate --apply`; F5 |
+| Errors that don't match the code, or old classes served after an ant build | F5 on `openbravo`, then Project > Clean |
 | "Server … failed to start within 45 seconds" | server editor → Timeouts → 240 s |
 | Port already in use | a Tomcat started outside Eclipse is running: `ob_deploy.py tomcat stop` |
 | "Cannot load this JVM TI agent twice" | your `CATALINA_OPTS` or VM arguments already contain `-agentlib:jdwp`; keep only one debug agent |
-| Compliance errors, "Java 7 not supported" | Eclipse is too new for the instance JDK; see the version table |
+| Compliance errors, "Java 7 not supported" | Eclipse is too new for the project's compliance level; see the version table |
+| "accessible from more than one module" errors | compliance was raised above the shipped value: restore `.settings/org.eclipse.jdt.core.prefs` (`git diff` it) |
 | Old code still served | wrong webapp copy (see above); `ob_eclipse.py verify` shows which one Eclipse uses |
 
 The helper is unit-tested; the full click-through has not yet been checked on every Eclipse release.

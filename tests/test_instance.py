@@ -211,6 +211,44 @@ class InstanceTest(unittest.TestCase):
         self.assertEqual(r["live_webapp"], str(wtp / "myctx"))
         r = ob_instance.runtime({"tomcat": {"catalina_home": "/cfg"}}, settings, {}, [])
         self.assertEqual((r["catalina_home"], r["catalina_home_from"], r["running"]), ("/cfg", "config", False))
+        r = ob_instance.runtime({"tomcat": {"catalina_home": "/cfg", "jpda_address": "8001"}}, settings, {}, [])
+        self.assertEqual(r["jpda_address"], "8001")  # survives rescans and mode switches
+
+    def test_server_mode_decides_owner_and_live_webapp(self):
+        settings = ob_instance.instance_settings(self.ob)
+        tb = self.t / "tomcat"
+        wtp = self.t / "ws/.metadata/tmp0/wtpwebapps"
+        (wtp / "myctx").mkdir(parents=True)
+        kit = {"pid": 7, "catalina_base": str(tb), "catalina_home": str(tb), "wtp_deploy": None, "jpda": True}
+        ecl = {"pid": 9, "catalina_base": str(wtp.parent), "catalina_home": str(tb), "wtp_deploy": str(wtp), "jpda": False}
+        cfg = {"server_mode": "standalone", "tomcat": {"catalina_home": str(tb)}}
+        r = ob_instance.runtime(cfg, settings, {}, [kit, ecl])
+        self.assertEqual((r["owner"], r["pid"], r["live_webapp"]), ("standalone", 7, str(tb / "webapps/myctx")))
+        self.assertTrue(r["eclipse_server_running"] and r["kit_tomcat_running"])
+        r = ob_instance.runtime(dict(cfg, server_mode="eclipse"), settings, {}, [kit, ecl])
+        self.assertEqual((r["owner"], r["pid"], r["live_webapp"]), ("eclipse", 9, str(wtp / "myctx")))
+        # Eclipse's server stopped: still eclipse mode, its copy remembered, never falls back to Claude's Tomcat
+        r = ob_instance.runtime(dict(cfg, server_mode="eclipse", tomcat=dict(r)), settings, {}, [kit])
+        self.assertEqual((r["owner"], r["running"], r["live_webapp"]), ("eclipse", False, str(wtp / "myctx")))
+        r = ob_instance.runtime({"tomcat": {"catalina_home": str(tb)}}, settings, {}, [ecl])  # no mode: inferred
+        self.assertEqual((r["server_mode"], r["server_mode_set"]), ("eclipse", False))
+
+    def test_ask_server_mode(self):
+        import io
+        out = io.StringIO()
+        self.assertEqual(ob_instance.ask_server_mode("standalone", io.StringIO("\n"), out), "standalone")
+        self.assertIn("1. standalone (default)", out.getvalue())
+        self.assertEqual(ob_instance.ask_server_mode("standalone", io.StringIO("x\n2\n"), io.StringIO()), "eclipse")
+        self.assertEqual(ob_instance.ask_server_mode("eclipse", io.StringIO("standalone\n"), io.StringIO()), "standalone")
+
+    def test_switching_tomcat_home_moves_a_plain_base_along(self):
+        settings = ob_instance.instance_settings(self.ob)
+        old = {"tomcat": {"catalina_home": "/opt/tc8", "catalina_base": "/opt/tc8"}}
+        r = ob_instance.runtime(old, settings, {"catalina_home": "/srv/tc9"}, [])
+        self.assertEqual((r["catalina_home"], r["catalina_base"]), ("/srv/tc9", "/srv/tc9"))
+        split = {"tomcat": {"catalina_home": "/opt/tc8", "catalina_base": "/srv/base"}}  # a separate base is kept
+        r = ob_instance.runtime(split, settings, {"catalina_home": "/srv/tc9"}, [])
+        self.assertEqual(r["catalina_base"], "/srv/base")
 
 
 if __name__ == "__main__":

@@ -84,7 +84,50 @@ class SetupTest(unittest.TestCase):
         os.remove(self.ob / "modules/com.acme.pos")
         rc, out = quiet(ob_setup.cmd_link, self.cfg, Namespace(sources=[], list=str(lst), apply=True, verbose=False))
         self.assertEqual((self.ob / "modules/com.acme.pos").resolve(), (self.repo_a / "com.acme.pos").resolve())
-        self.assertIn("created 1 link", out)
+        self.assertIn("created 1, repaired 0 link(s)", out)
+
+    def test_repair_links_of_an_instance_copied_from_another_machine(self):
+        mdir = self.ob / "modules"
+        core, custom = self.t / "home/me/git/Core", self.t / "home/me/git/Custom"
+        module(core / "modules/org.x.shared", "org.x.shared", "Shared", "SH")  # in both repos: core copy was linked
+        module(custom / "org.x.shared", "org.x.shared", "Shared old", "SH")
+        module(core / "modules/org.x.camel", "org.x.camelCase", "Camel", "CC")  # folder name != javapackage (case)
+        module(custom / "org.x.brandnew", "org.x.brandnew", "New", "BN")  # never linked before
+        old = "/home/other/git"
+        (mdir / "org.x.shared").symlink_to(f"{old}/Core/modules/org.x.shared")
+        (mdir / "org.x.camel").symlink_to(f"{old}/Core/modules/org.x.camel")
+        plan = {pkg: (act, d) for act, pkg, d in ob_setup.link_plan(self.ob, [core / "modules", custom])}
+        self.assertEqual(plan["org.x.shared"], ("repair", str((core / "modules/org.x.shared").resolve())))
+        self.assertEqual(plan["org.x.camelCase"][0], "repair")
+        self.assertEqual(plan["org.x.brandnew"][0], "create")
+        rc, out = quiet(ob_setup.cmd_link, self.cfg, Namespace(sources=[str(core / "modules"), str(custom)], list=None,
+                                                                apply=True, verbose=False, repair_only=True))
+        self.assertEqual((mdir / "org.x.shared").resolve(), (core / "modules/org.x.shared").resolve())
+        self.assertFalse(os.path.isabs(os.readlink(mdir / "org.x.shared")))
+        self.assertEqual((mdir / "org.x.camel").resolve(), (core / "modules/org.x.camel").resolve())  # team's name kept
+        self.assertFalse(os.path.lexists(mdir / "org.x.camelCase"))
+        self.assertFalse(os.path.lexists(mdir / "org.x.brandnew"))  # --repair-only adds nothing new
+        self.assertIn("repaired 2", out)
+        self.assertIn("[as modules/org.x.camel]", out)
+
+    def test_skipping_a_module_that_linked_code_imports_warns(self):
+        lib = self.t / "libs"
+        module(lib / "org.z.storage", "org.z.storage", "Storage", "ZS")
+        user = self.ob / "modules/com.acme.pos/src/com/acme"
+        user.mkdir(parents=True, exist_ok=True)
+        (user / "Uses.java").write_text("package com.acme;\nimport org.z.storage.Bucket;\nclass Uses {}\n")
+        rc, out = quiet(ob_setup.cmd_link, self.cfg, Namespace(sources=[str(lib)], list=None, apply=True,
+                                                                verbose=False, repair_only=True))
+        self.assertIn("skipped   org.z.storage", out)
+        self.assertIn("WARNING: com.acme.pos import(s) its classes", out)
+
+    def test_broken_link_with_ambiguous_copies_is_not_guessed(self):
+        mdir = self.ob / "modules"
+        module(self.t / "r1/org.y", "org.y", "Y", "Y1")
+        module(self.t / "r2/org.y", "org.y", "Y", "Y2")
+        (mdir / "org.y").symlink_to("/elsewhere/unrelated/org.y")
+        plan = {pkg: act for act, pkg, _ in ob_setup.link_plan(self.ob, [self.t / "r1", self.t / "r2"])}
+        self.assertEqual(plan["org.y"], "duplicate")
 
     def test_properties(self):
         props = self.ob / "config/Openbravo.properties"
@@ -127,9 +170,92 @@ class SetupTest(unittest.TestCase):
 
     def test_commands_are_printed_not_run(self):
         rc, out = quiet(ob_setup.cmd_commands, self.cfg, Namespace(dump="/tmp/x.backup"))
-        self.assertIn("createdb -h localhost -p 5432 -U u db", out)
-        self.assertIn("pg_restore", out)
+        self.assertIn("createdb -w -h localhost -p 5432 -U u db", out)  # -w: never hang on a password prompt
+        self.assertIn("pg_restore -w", out)
+        self.assertIn("! sudo -u postgres createuser --login --createdb --createrole --pwprompt u", out)
+        self.assertIn("pgpass --apply", out)
+        self.assertNotIn("ant setup", out)  # properties exist already
+        # never deployed here: a clean first build instead of trusting old build/ output
+        self.assertIn("ant update.database ", out)
+        self.assertIn("ant compile.complete.deploy", out)
+        self.assertNotIn("smartbuild", out)
+        orig = ob_setup.ob_deploy.live_runtime
+        self.addCleanup(setattr, ob_setup.ob_deploy, "live_runtime", orig)
+        ob_setup.ob_deploy.live_runtime = lambda cfg: {"live_webapp_exists": True}
+        rc, out = quiet(ob_setup.cmd_commands, self.cfg, Namespace(dump=None))
         self.assertIn("ant smartbuild -Dlocal=no", out)
+        self.assertNotIn("compile.complete.deploy", out)
+
+    def test_commands_without_properties_start_with_setup(self):
+        (self.ob / "config/Openbravo.properties").unlink()
+        (self.ob / "build.xml").write_text('<project><configurationApp nonInteractive="${nonInteractive}"/></project>')
+        rc, out = quiet(ob_setup.cmd_commands, self.cfg, Namespace(dump="/tmp/x.backup"))
+        self.assertIn("ant setup -DnonInteractive=true -DacceptLicense=true", out)
+        self.assertIn("! python3 .claude/openbravo/bin/ob_setup.py properties --set bbdd.url=", out)
+        self.assertIn("run `ob_setup.py commands` again", out)
+        self.assertNotIn("createdb", out)
+        (self.ob / "build.xml").write_text("<project/>")  # release with an interactive-only setup
+        rc, out = quiet(ob_setup.cmd_commands, self.cfg, Namespace(dump=None))
+        self.assertIn("ob_setup.py templates --apply", out)
+        self.assertNotIn("ant setup -D", out)
+
+    def test_templates_never_overwrite(self):
+        conf = self.ob / "config"
+        (conf / "Format.xml.template").write_text("tmpl")
+        (conf / "log4j2.xml.template").write_text("tmpl")
+        (conf / "log4j2.xml").write_text("mine")
+        rc, out = quiet(ob_setup.cmd_templates, self.cfg, Namespace(apply=False))
+        self.assertIn("would create config/Format.xml", out)
+        self.assertFalse((conf / "Format.xml").exists())
+        quiet(ob_setup.cmd_templates, self.cfg, Namespace(apply=True))
+        self.assertEqual((conf / "Format.xml").read_text(), "tmpl")
+        self.assertEqual((conf / "log4j2.xml").read_text(), "mine")
+
+    def test_pgpass(self):
+        props = self.ob / "config/Openbravo.properties"
+        props.write_text("bbdd.url=jdbc:postgresql://dbhost:5433\nbbdd.sid=db\nbbdd.user=atlas\nbbdd.password=p:w\\1\n")
+        pgpass = self.t / "pgpass"
+        pgpass.write_text("other:5432:*:x:y\ndbhost:5433:*:atlas:old\n")
+        old = os.environ.get("PGPASSFILE")
+        os.environ["PGPASSFILE"] = str(pgpass)
+        self.addCleanup(lambda: os.environ.pop("PGPASSFILE") if old is None else os.environ.update(PGPASSFILE=old))
+        rc, out = quiet(ob_setup.cmd_pgpass, self.cfg, Namespace(apply=False))
+        self.assertIn("replace dbhost:5433:*:atlas:***", out)
+        self.assertNotIn("p:w", out)  # password never printed
+        self.assertIn(":old", pgpass.read_text())
+        quiet(ob_setup.cmd_pgpass, self.cfg, Namespace(apply=True))
+        self.assertEqual(pgpass.read_text(), "other:5432:*:x:y\ndbhost:5433:*:atlas:p\\:w\\\\1\n")
+        self.assertEqual(pgpass.stat().st_mode & 0o777, 0o600)
+        rc, out = quiet(ob_setup.cmd_pgpass, self.cfg, Namespace(apply=True))
+        self.assertIn("already has", out)
+
+    def test_doctor_finds_paths_from_another_machine(self):
+        conf = self.ob / "config"
+        (conf / "log4j2-web.xml").write_text('<Property name="logDir">/home/someone-else-xyz/tomcat/logs</Property>')
+        (conf / "log4j2-web.xml.template").write_text('<Property name="logDir">${env:CATALINA_BASE}/logs</Property>')
+        (conf / "Format.xml").write_text(f"<x>{Path.home()}/ok</x>")  # this machine's home: fine
+        self.assertEqual(ob_setup.foreign_paths(self.ob), {"log4j2-web.xml": ["/home/someone-else-xyz/tomcat/logs"]})
+        rc, out = quiet(ob_setup.cmd_check, self.cfg, Namespace())
+        self.assertIn("config/log4j2-web.xml points into another machine's home", out)
+        self.assertIn("Compare with log4j2-web.xml.template", out)
+
+    def test_doctor_reports_server_mode_and_mismatch(self):
+        orig = ob_setup.ob_deploy.live_runtime
+        self.addCleanup(setattr, ob_setup.ob_deploy, "live_runtime", orig)
+        self.cfg["tomcat"] = {"catalina_home": str(self.t), "catalina_base": str(self.t)}
+        (self.t / "bin").mkdir(exist_ok=True)
+        (self.t / "bin/catalina.sh").write_text("")
+        ob_setup.ob_deploy.live_runtime = lambda c: {"server_mode": "standalone", "server_mode_set": False,
+                                                     "eclipse_server_running": True, "live_webapp_exists": True}
+        rc, out = quiet(ob_setup.cmd_check, self.cfg, Namespace())
+        self.assertIn("server_mode: standalone (inferred)", out)
+        self.assertIn("server_mode not set", out)
+        self.assertIn("Eclipse's server is running this webapp", out)
+
+    def test_properties_never_print_passwords(self):
+        rc, out = quiet(ob_setup.cmd_properties, self.cfg, Namespace(set=["bbdd.password=s3cret"], apply=False))
+        self.assertNotIn("s3cret", out)
+        self.assertIn("'***'", out)
 
 
 if __name__ == "__main__":

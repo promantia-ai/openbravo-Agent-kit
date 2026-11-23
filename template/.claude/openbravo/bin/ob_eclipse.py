@@ -16,7 +16,9 @@ files Openbravo ships templates for, and prints the UI steps.
 import argparse
 import os
 import re
+import shlex
 import shutil
+import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
@@ -89,8 +91,24 @@ def build_classpath(ob, runtime=None):
             e = ET.Element("classpathentry", dict(e.attrib, path=RUNTIME_PREFIX + runtime))
         out.append(e)
     have = {e.get("path") for e in out}
-    extras = [e for e in old if (e.get("kind"), e.get("path")) not in tmpl_keys and not is_module_entry(e)
-              and e.get("kind") != "output" and not e.get("path", "").startswith(RUNTIME_PREFIX)]
+    cands = [e for e in old if (e.get("kind"), e.get("path")) not in tmpl_keys and not is_module_entry(e)
+             and e.get("kind") != "output" and not e.get("path", "").startswith(RUNTIME_PREFIX)]
+
+    jre = "org.eclipse.jdt.launching.JRE_CONTAINER"
+    tmpl_has_jre = any(e.get("path") == jre for e in tmpl)
+
+    def broken_extra(e):
+        """hand-added entries Eclipse can only report as errors: a jar/folder that is gone, a source folder nested
+        inside a module's src (Eclipse refuses nested source folders), or a second JRE pinned to a JRE name from
+        someone's workspace (unbound elsewhere; the template's plain JRE container already uses the default JRE)."""
+        p = e.get("path", "")
+        if e.get("kind") == "con" and p.startswith(jre + "/") and tmpl_has_jre:
+            return True
+        if e.get("kind") not in ("lib", "src") or p.startswith("/"):  # /Project/... = workspace project, not checkable
+            return False
+        return not Path(ob, p).exists() or (e.get("kind") == "src" and re.match(r"^modules/[^/]+/src/.", p))
+    extras = [e for e in cands if not broken_extra(e)]
+    dropped_extra = sorted(e.get("path") for e in cands if broken_extra(e))
     out += extras
     have |= {e.get("path") for e in extras}
     srcs = [s for s in module_srcs(ob) if s not in have]
@@ -108,7 +126,7 @@ def build_classpath(ob, runtime=None):
     return "\n".join(lines) + "\n", {"runtime": runtime, "module_src": len([s for s in module_srcs(ob)]),
                                      "added_src": [s for s in srcs if (("src", s) not in old_by_key)],
                                      "kept_extras": [e.get("path") for e in extras], "dropped_web": dropped_web,
-                                     "dropped_stale": stale}
+                                     "dropped_stale": stale, "dropped_extra": dropped_extra}
 
 
 def project_name(ob, rel):
@@ -118,9 +136,8 @@ def project_name(ob, rel):
 
 
 def support_report(ob):
-    """How the support projects (src-core/-wad/-trl) are wired, from their own .classpath files.
-    Openbravo's design: openbravo -> OpenbravoWAD, OpenbravoTrl (project refs in .classpath.template);
-    WAD/Trl -> OpenbravoCore; core classes also reach openbravo as openbravo-core.jar in WEB-INF/lib."""
+    """How the support projects (src-core/-wad/-trl) are wired, read from their own .classpath files.
+    Which of them openbravo references differs by release; .classpath.template is the source of truth."""
     names = {rel: project_name(ob, rel) for rel in SUPPORT_PROJECTS}
     refs = {rel: [e.get("path")[1:] for e in read_entries(Path(ob, rel, ".classpath"))
                   if e.get("kind") == "src" and e.get("path", "").startswith("/")] for rel in SUPPORT_PROJECTS}
@@ -147,6 +164,60 @@ def jdk_level(cfg):
     return f"1.{p[1]}" if p[0] == "1" else p[0]
 
 
+PREFS = ".settings/org.eclipse.jdt.core.prefs"
+RX_COMPLIANCE = re.compile(r"compiler\.compliance=([\d.]+)")
+
+
+def compliance(ob):
+    """Java level the project compiles for, from the instance's own .settings (Openbravo ships it with each release)."""
+    f = Path(ob, PREFS)
+    m = RX_COMPLIANCE.search(f.read_text()) if f.is_file() else None
+    return m.group(1) if m else None
+
+
+def shipped_compliance(ob):
+    """The committed value, when the instance tracks the prefs file in git: Eclipse rewrites the working copy when
+    someone changes the level in its UI, and that local change is what breaks the build path."""
+    try:
+        r = subprocess.run(["git", "-C", str(ob), "show", f"HEAD:{PREFS}"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = RX_COMPLIANCE.search(r.stdout) if r.returncode == 0 else None
+    return m.group(1) if m else None
+
+
+RX_VAR = re.compile(r"^\s*(?:final\s+)?var\s+[A-Za-z_]\w*\s*=", re.M)
+
+
+def required_level(ob):
+    """(level, file): the lowest compliance the Java code compiles at, from the features it uses (local `var` = Java 10).
+    ant usually compiles at the JDK's own level, so newer syntax builds fine there and only fails in Eclipse."""
+    roots = [Path(ob, "src")] + [Path(e["path"], "src") for e in ob_instance.module_entries(ob) if e.get("real")]
+    for r in roots:
+        for f in r.rglob("*.java") if r.is_dir() else []:
+            try:
+                if RX_VAR.search(f.read_text(errors="ignore")):
+                    return "10", f
+            except OSError:
+                continue
+    return None, None
+
+
+def target_compliance(ob, need=None):
+    base = shipped_compliance(ob) or compliance(ob)
+    if need and (not base or (level_num(base) or 0) < level_num(need)):
+        return need
+    return base
+
+
+def level_num(lvl):
+    """'1.8' -> 8, '11' -> 11, unknown -> None."""
+    p = (lvl or "").split(".")
+    if p[0] == "1" and len(p) > 1 and p[1].isdigit():
+        return int(p[1])
+    return int(p[0]) if p[0].isdigit() else None
+
+
 def cmd_check(cfg, a):
     ob = cfg["openbravo_root"]
     probs, ok = [], []
@@ -169,8 +240,9 @@ def cmd_check(cfg, a):
             probs.append(f".classpath lacks the project reference(s) {', '.join(missing)} from Openbravo's template: "
                          "run `ob_eclipse.py generate --apply`")
         elif main_refs:
-            ok.append(f"openbravo project references {', '.join(main_refs)} (core classes come through them and "
-                      "openbravo-core.jar in WEB-INF/lib)")
+            added = [r for r in main_refs if r not in tmpl_refs]
+            ok.append(f"openbravo project references {', '.join(tmpl_refs) or 'none'} (from .classpath.template)"
+                      + (f" plus {', '.join(added)} added by hand" if added else ""))
     if not Path(ob, ".classpath").is_file():
         probs.append(".classpath missing: run `ob_eclipse.py generate --apply`")
     else:
@@ -182,19 +254,39 @@ def cmd_check(cfg, a):
                          "build/classes and are not served; generate removes them")
         if rep["dropped_stale"]:
             probs.append(f".classpath points to missing folders: {', '.join(rep['dropped_stale'][:3])}")
+        if rep["dropped_extra"]:
+            probs.append(f".classpath has {len(rep['dropped_extra'])} hand-added entr(y/ies) Eclipse can only show as errors "
+                         f"(missing file, or a source folder nested in a module src), e.g. {', '.join(rep['dropped_extra'][:2])}; "
+                         "generate removes them")
         tv = ob_setup_tomcat_major(cfg)
         m = re.search(r"v(\d+)\.", rep["runtime"] or "")
         if tv and m and m.group(1) != tv:
             probs.append(f"Eclipse runtime '{rep['runtime']}' but the instance Tomcat is {tv}.x: define that server in Eclipse "
                          f"and run `ob_eclipse.py generate --runtime-name \"Apache Tomcat v{tv}.{ob_setup_tomcat_minor(cfg)}\" --apply`")
-    prefs = Path(ob, ".settings/org.eclipse.jdt.core.prefs")
-    lvl = jdk_level(cfg)
-    if prefs.is_file() and lvl:
-        m = re.search(r"compiler\.compliance=([\d.]+)", prefs.read_text())
-        if m and m.group(1) != lvl:
-            probs.append(f"Eclipse compiler compliance {m.group(1)} but the instance JDK is {lvl}")
-        elif m:
-            ok.append(f"Eclipse compliance {m.group(1)} matches the JDK")
+    # The project's own compliance is the target. Below the JDK is normal (at 9+, javax.* packages inside classpath jars
+    # clash with JDK modules, so Openbravo often keeps it lower); only a level above the JDK cannot compile.
+    comp, shipped, lvl = compliance(ob), shipped_compliance(ob), jdk_level(cfg)
+    need, need_file = required_level(ob)
+    if need and comp and level_num(comp) < level_num(need):
+        probs.append(f"Eclipse compliance {comp} is too low for this code: {Path(need_file).relative_to(ob)} uses `var` "
+                     f"(Java {need}), so Eclipse shows \"var cannot be resolved\" errors that ant (JDK level) doesn't. Set "
+                     f"compliance to {need} or higher, up to the JDK: Project > Properties > Java Compiler")
+        comp = None  # reported; skip the committed-value advice, which would push it lower again
+    elif need and shipped and level_num(shipped) < level_num(need):
+        ok.append(f"Eclipse compliance {comp} (the committed {shipped} is too low for this code, which uses `var`)")
+        shipped = None
+    if comp and shipped and comp != shipped:
+        probs.append(f"Eclipse compliance {comp} differs from the {shipped} committed in {PREFS} (changed locally, usually "
+                     "by Eclipse). At 9+ the JARs that carry javax.* packages give \"accessible from more than one module\" "
+                     f"errors. With Eclipse closed, restore it: `git checkout -- {PREFS}`")
+        comp = shipped
+    if comp and lvl and level_num(comp) and level_num(lvl) and level_num(comp) > level_num(lvl):
+        probs.append(f"Eclipse compiler compliance {comp} is above the instance JDK {lvl}: use a JDK >= {comp}, or restore "
+                     "Openbravo's own .settings/org.eclipse.jdt.core.prefs if it was changed (git diff it)")
+    elif comp:
+        ok.append(f"Eclipse compliance {comp} (project setting; keep it even when the JDK is newer)"
+                  + (f", JDK {lvl}" if lvl else ""))
+    ok.append("Eclipse version: " + eclipse_version_advice(comp or lvl).replace("\n    ", " "))
     broken = [e["name"] for e in ob_instance.module_entries(ob) if e.get("broken")]
     if broken:
         probs.append(f"broken links in modules/ (Eclipse shows them as errors): {', '.join(broken)}")
@@ -230,7 +322,12 @@ def cmd_generate(cfg, a):
     ctx = (cfg.get("instance") or {}).get("context_name", "openbravo")
     comp = build_component(ob, ctx)
     print(f"Runtime container: {rep['runtime']} · module src folders: {rep['module_src']} "
-          f"(new: {len(rep['added_src'])}) · kept your extra entries: {', '.join(rep['kept_extras']) or 'none'}")
+          f"(new: {len(rep['added_src'])}) · kept {len(rep['kept_extras'])} extra entr(y/ies) you added"
+          + (f" ({sum(p.endswith('.jar') for p in rep['kept_extras'])} jars; usually redundant: ant puts lib/runtime and "
+             "modules/*/lib/runtime into WEB-INF/lib, which Eclipse already uses)" if rep["kept_extras"] else ""))
+    if rep["dropped_extra"]:
+        print(f"Dropping {len(rep['dropped_extra'])} hand-added entr(y/ies) Eclipse would show as errors: "
+              + ", ".join(rep["dropped_extra"]))
     if rep["dropped_web"]:
         print(f"Dropping {len(rep['dropped_web'])} module web/ source folders (not served; ant/ob_sync copy web files to WebContent/web)")
     if rep["dropped_stale"]:
@@ -280,7 +377,8 @@ def cmd_verify(cfg, a):
         return 1
     for ws in wss:
         server = ws / ".metadata/.plugins/org.eclipse.wst.server.core"
-        tmps = sorted(server.glob("tmp*")) if server.is_dir() else []
+        # tmp0, tmp1...: one folder per server; tmp-data.xml and other files are not servers
+        tmps = sorted(t for t in server.glob("tmp*") if t.is_dir() and t.name[3:].isdigit()) if server.is_dir() else []
         if not tmps:
             print(f"{ws}: no Tomcat server published yet (define one: `ob_eclipse.py steps`).")
             continue
@@ -295,7 +393,50 @@ def cmd_verify(cfg, a):
                 rc = 1
                 print(f"{ws}: {target} missing" + (f"; `verify --apply` copies it from {built}" if built.is_dir()
                                                    else "; build first (ob_deploy.py ant smartbuild), then publish"))
+    if cfg.get("server_mode") != "eclipse":
+        print(f"server_mode is {cfg.get('server_mode') or 'not set'}: if Eclipse's server is the one you run, switch with "
+              "`python3 .claude/openbravo/bin/ob_deploy.py mode eclipse` (Claude then never starts/stops Tomcat).")
     return rc
+
+
+RX_OPTS = re.compile(r"^\s*(?:export\s+)?(?:CATALINA_OPTS|JAVA_OPTS)=(.*)$", re.M)
+DEBUG_AGENT = re.compile(r"^-(?:agentlib:jdwp|Xrunjdwp|Xdebug)")
+PERMGEN = re.compile(r"^-XX:(?:Max)?PermSize=")
+
+
+def vm_args(cfg, env=None):
+    """(args, dropped): the JVM options the team gives Tomcat outside Eclipse ($CATALINA_OPTS / $JAVA_OPTS, e.g. from
+    .bashrc, and bin/setenv.sh). An Eclipse-run server ignores both, so they go into its VM arguments. Dropped: debug
+    agents (Eclipse's Debug adds its own) and PermGen sizes when the JDK is 8+ (removed there)."""
+    env = os.environ if env is None else env
+    t = cfg.get("tomcat") or {}
+    raw = [env.get("CATALINA_OPTS", ""), env.get("JAVA_OPTS", "")]
+    for d in {t.get("catalina_base"), t.get("catalina_home")} - {None, ""}:
+        f = Path(d, "bin/setenv.sh")
+        raw += RX_OPTS.findall(f.read_text(errors="ignore")) if f.is_file() else []
+    jdk = level_num(jdk_level(cfg))
+    args, dropped = [], []
+    for chunk in raw:
+        try:
+            toks = [w for word in shlex.split(chunk) for w in word.split()]  # "…" values hold several options
+        except ValueError:
+            continue
+        for a in toks:
+            if a.startswith("$") or a in args or a in dropped:
+                continue
+            (dropped if DEBUG_AGENT.match(a) or (PERMGEN.match(a) and (jdk or 8) >= 8) else args).append(a)
+    return args, dropped
+
+
+def vm_args_step(cfg):
+    args, dropped = vm_args(cfg)
+    if not args:
+        return "Open launch configuration > Arguments > VM arguments: add the heap size the team uses (e.g. -Xmx2048m)."
+    out = ("Open launch configuration > Arguments > VM arguments: append the team's Tomcat options (Eclipse ignores\n"
+           f"    CATALINA_OPTS/JAVA_OPTS and setenv.sh): {' '.join(args)}")
+    if dropped:
+        out += f"\n    Left out on purpose: {' '.join(dropped)} (debug agent added by Eclipse / not supported by this JDK)."
+    return out
 
 
 STEPS = """Eclipse setup (Claude cannot click these; do them once). Full guide: .claude/openbravo/eclipse-guide.md
@@ -304,22 +445,30 @@ STEPS = """Eclipse setup (Claude cannot click these; do them once). Full guide: 
     (src-gen, srcAD, build/javasqlc) must exist, or Eclipse shows hundreds of errors. Then `ob_eclipse.py generate --apply`
     with Eclipse closed.
  1. File > Import > Existing Projects into Workspace > root = {ob}
-    Select: openbravo, {supports}. Do not copy projects into the workspace.{epf}
- 2. Window > Preferences > Java > Installed JREs: add {jdk} and make it the default (compliance {lvl}).
+    Select only: openbravo, {supports}. With "Search for nested projects" on, leave src-test and anything under
+    modules/ unticked (module sources are already in openbravo's build path). Do not copy projects into the workspace.{epf}
+ 2. Window > Preferences > Java > Installed JREs: add {jdk} and make it the default. Keep the
+    project's compiler compliance at {lvl} (its own .settings value), even when the JDK is newer.
  3. Window > Preferences > Server > Runtime Environments > Add > Apache Tomcat v{tmaj}: {tomcat}, JRE = the JDK above.
     If the name differs from the .classpath runtime, run `ob_eclipse.py generate --runtime-name "<name>" --apply`.
  4. Servers view > New > Tomcat v{tmaj} > add the openbravo project. Open the server: Timeouts start/stop = 240 s.
     Keep Eclipse publishing on: ant deploys to $CATALINA_BASE/webapps, Eclipse serves its own copy in wtpwebapps.
-    Open launch configuration > Arguments > VM arguments: add the heap size the team uses (e.g. -Xmx2048m).
+    {vmargs}
  5. Stop any Tomcat Claude started (`ob_deploy.py tomcat stop`) so the ports are free. Start the server in Debug.
-    Then `python3 .claude/openbravo/bin/ob_eclipse.py verify` and rescan (`ob_scan.py`)
+    Then `python3 .claude/openbravo/bin/ob_eclipse.py verify` and `ob_deploy.py mode eclipse`
     so Claude knows Eclipse owns Tomcat (it will then never start/stop it).
-JS changes: ob_sync copies them into the live webapp; Java method-body changes hot-swap in Debug; anything else: restart in Eclipse."""
+    Prefer no Eclipse server? Keep `mode standalone` (Claude runs Tomcat) and attach Eclipse as a debugger instead:
+    Run > Debug Configurations > Remote Java Application > localhost, port {jpda} (hot-swap of method bodies works too).
+JS changes: ob_sync copies them into the live webapp; Java method-body changes hot-swap in Debug; anything else: restart in Eclipse.
+After any ant build (/ob-deploy): F5 on the openbravo project so Eclipse sees the regenerated sources, then restart.
+After linking or adding modules: ant build first (their jars reach WEB-INF/lib only then), then `generate --apply`, then F5."""
 
 
 def eclipse_version_advice(lvl):
-    """Eclipse 4.33 (2024-09) removed compiler support for Java 7 and older (eclipse.dev/eclipse/news/4.33/jdt.php)."""
-    if lvl and lvl.startswith("1.") and lvl != "1.8":
+    """lvl = the project's compliance level (what Eclipse must compile for), not the JDK.
+    Eclipse 4.33 (2024-09) removed compiler support for Java 7 and older (eclipse.dev/eclipse/news/4.33/jdt.php)."""
+    n = level_num(lvl)
+    if n and n < 8:
         return (f"this instance compiles for Java {lvl}: use Eclipse 2024-06 (4.32) or older, \"Eclipse IDE for Enterprise Java\n"
                 "    and Web Developers\" package. 4.33 and newer cannot compile for Java 7 or older.")
     return "any current \"Eclipse IDE for Enterprise Java and Web Developers\" package (it includes the server tools)."
@@ -329,14 +478,14 @@ def cmd_steps(cfg, a):
     ob = cfg["openbravo_root"]
     sup = [re.search(r"<name>([^<]+)", Path(ob, p, ".project").read_text()).group(1)
            for p in SUPPORT_PROJECTS if Path(ob, p, ".project").is_file()]
-    lvl = jdk_level(cfg)
-    epf = Path(ob, "config/eclipse/Openbravo-eclipse-prefs.epf")
+    lvl = target_compliance(ob, required_level(ob)[0]) or jdk_level(cfg)
+    epf =Path(ob, "config/eclipse/Openbravo-eclipse-prefs.epf")
     epf = (f"\n    Then File > Import > General > Preferences > {epf}: Openbravo's compiler, formatter and validation settings."
            if epf.is_file() else "")
     print(STEPS.format(ob=ob, supports=", ".join(sup) or "OpenbravoCore, OpenbravoWAD, OpenbravoTrl",
                        version=eclipse_version_advice(lvl), epf=epf,
                        jdk=(cfg.get("tomcat") or {}).get("java_home"), lvl=lvl or "?",
-                       tmaj=ob_setup_tomcat_major(cfg) or "?", tomcat=(cfg.get("tomcat") or {}).get("catalina_home")))
+                       tmaj=ob_setup_tomcat_major(cfg) or "?", jpda=(cfg.get("tomcat") or {}).get("jpda_address", "8000"), vmargs=vm_args_step(cfg), tomcat=(cfg.get("tomcat") or {}).get("catalina_home")))
     return 0
 
 

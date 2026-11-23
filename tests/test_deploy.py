@@ -149,6 +149,50 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(rc, 3)
         self.assertIn("Eclipse", buf.getvalue())
 
+    def test_catalina_runs_without_execute_bit(self):
+        cfg = self.ready()
+        ob_deploy.live_runtime = lambda c: None
+        sh = self.t / "tomcat/bin/catalina.sh"
+        sh.parent.mkdir(parents=True)
+        sh.write_text('echo "args=$*"\n')
+        sh.chmod(0o644)  # as unzipped from some archives
+        try:
+            r = ob_deploy.catalina(cfg, "version")
+        finally:
+            ob_deploy.live_runtime = ORIG_LIVE
+        self.assertEqual(r.stdout.strip(), "args=version")
+
+    def test_mode_switch(self):
+        cfg = self.ready()
+        rt = {"owner": "standalone", "kit_tomcat_running": False, "eclipse_server_running": True}
+        ob_deploy.live_runtime = lambda c: dict(rt, owner=c.get("server_mode") or "standalone")
+        self.addCleanup(setattr, ob_deploy, "live_runtime", ORIG_LIVE)
+        cfg["server_mode"] = "eclipse"
+        with redirect_stdout(io.StringIO()) as buf:  # Eclipse's server still up: refuse, nothing saved
+            rc = ob_deploy.cmd_mode(cfg, Namespace(mode="standalone"))
+        self.assertEqual(rc, 3)
+        self.assertIn("stop it in Eclipse", buf.getvalue())
+        self.assertNotEqual(ob_deploy.load_cfg().get("server_mode"), "standalone")
+        rt["eclipse_server_running"] = False
+        with redirect_stdout(io.StringIO()) as buf:
+            rc = ob_deploy.cmd_mode(cfg, Namespace(mode="standalone"))
+        self.assertEqual(rc, 0)
+        self.assertEqual(ob_deploy.load_cfg()["server_mode"], "standalone")
+        self.assertIn("Remote Java Application", buf.getvalue())
+        with redirect_stdout(io.StringIO()) as buf:  # no mode given, no terminal: show, don't switch
+            rc = ob_deploy.cmd_mode(ob_deploy.load_cfg(), Namespace(mode=None))
+        self.assertIn("ask the user", buf.getvalue())
+        self.assertEqual(ob_deploy.load_cfg()["server_mode"], "standalone")
+
+    def test_tomcat_start_refused_in_eclipse_mode_even_when_stopped(self):
+        cfg = self.ready()
+        ob_deploy.live_runtime = lambda c: {"owner": "eclipse", "running": False, "kit_tomcat_running": False}
+        self.addCleanup(setattr, ob_deploy, "live_runtime", ORIG_LIVE)
+        with redirect_stdout(io.StringIO()) as buf:
+            rc = ob_deploy.cmd_tomcat(cfg, Namespace(action="start", timeout=1, tail=5))
+        self.assertEqual(rc, 3)
+        self.assertIn("mode standalone", buf.getvalue())
+
 
 ORIG_LIVE = ob_deploy.live_runtime
 

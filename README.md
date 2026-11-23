@@ -42,6 +42,7 @@ python3 ~/tools/openbravo-claude-starter/install.py /path/to/instance \
 | `--custom-prefix` | javapackage prefix of the project's own modules (repeatable). Needed for custom modules that are real folders in `modules/`; modules linked from repos are detected anyway, and you confirm repo roles later. |
 | `--catalina-home` / `--catalina-base` | the Tomcat this instance runs on. Optional: `/ob-start` asks if missing. |
 | `--java-home` | the JDK for ant and Tomcat. Optional: the doctor lists the JDKs it finds and diagnoses build-log JDK errors. |
+| `--server-mode` | who runs Tomcat: `standalone` (Claude builds, starts and restarts it; no Eclipse needed) or `eclipse` (Eclipse's server runs it; Claude never starts/stops it). Asked during install when omitted; change later with `ob_deploy.py mode`. |
 
 Everything is **local to you**: the rules import goes to `CLAUDE.local.md`, hooks/permissions to
 `.claude/settings.local.json`, notes to `docs/ob/`, and the kit's paths are added to `.git/info/exclude`, so nothing
@@ -58,6 +59,8 @@ Then type `/ob-start`. It takes you from a fresh install to a ready workspace, a
 4. a short interview recorded in `docs/ob/architecture.md` → "Project context": version and stack, branches and tickets,
    environments and delivery, local data and test setup, terms, team conventions (never passwords or keys);
 5. hand over to `/ob-customize` for the first ticket.
+
+Until it is finished, every Claude session in the instance starts with a one-line reminder of the open steps.
 
 ### 5. Daily use
 | Need | Command |
@@ -165,8 +168,10 @@ writes it to `config.json` or notes. The `/ob-start` interview never records pas
 ## Limits and what it does not do (yet)
 
 - **Installs nothing**: missing JDK, ant, Tomcat or PostgreSQL are diagnosed with what to install, not installed.
-- **Database from scratch**: restore from a dump is guided (`ob_setup.py commands --dump <file>`); creating a new DB
-  with `ant install.source` and creating the PostgreSQL user are not guided yet.
+- **Database from scratch**: config files (non-interactive `ant setup` where the release has it, else copied from
+  `config/*.template`), the PostgreSQL role (a `sudo` line you run), `~/.pgpass` and the restore from a dump are guided
+  (`ob_setup.py commands --dump <file>`). Creating an empty DB with `ant install.source` is not guided yet.
+  Passwords never go into the chat: the lines that carry one are run by you with `! <command>`.
 - **Eclipse workspace**: project files are generated, but the workspace, project import, JRE and server are clicks you
   do (printed by `ob_eclipse.py steps`).
 - **No commits, pushes or remote deploys**: work stays in your working tree; test/production delivery is your team's process.
@@ -183,15 +188,28 @@ kit's hooks and permissions in `.claude/settings.local.json` (or the whole file 
 `@.claude/openbravo/rules.md` line in `CLAUDE.local.md`, and the kit's lines in `.git/info/exclude`. Keep `docs/ob/` if
 you want your notes. Nothing in the team's repos is touched.
 
+## Two ways to run Tomcat (`server_mode`)
+
+| | `standalone` (default) | `eclipse` |
+|---|---|---|
+| Who runs Tomcat | Claude: `ob_deploy.py tomcat start/stop/restart` | Eclipse's server; Claude never starts or stops it |
+| Webapp served | `<tomcat>/webapps/<context>` (one copy, what ant deploys) | Eclipse's `wtpwebapps/<context>` copy |
+| After a Java/DB change | `/ob-deploy` builds and restarts | `/ob-deploy` builds; you press F5 and restart the server in Eclipse |
+| Debugging | attach any IDE to port 8000 (Eclipse: Remote Java Application; hot-swap works) | Eclipse Debug |
+
+Chosen at install (`--server-mode`, or a prompt), shown by `ob_deploy.py status` and the doctor, switched with
+`ob_deploy.py mode standalone|eclipse` (asks in a terminal when no mode is given). Switching to eclipse stops Claude's
+Tomcat; switching to standalone waits until Eclipse's server is stopped. Eclipse as an editor works in both modes.
+
 ## Using Eclipse (optional)
 
 Not required: Claude builds with ant and runs Tomcat itself, with a JPDA debug port any IDE can attach to. If you want
 Eclipse, run `/ob-eclipse`. You import four projects: `openbravo` (instance root), `OpenbravoCore` (`src-core`),
-`OpenbravoWAD` (`src-wad`) and `OpenbravoTrl` (`src-trl`); WAD and Trl are already on `openbravo`'s build path through
-Openbravo's own `.classpath.template`, and `ob_eclipse.py check` verifies it. `src-test` (OpenbravoTest) is not needed.
+`OpenbravoWAD` (`src-wad`) and `OpenbravoTrl` (`src-trl`). Everything comes from the instance's own files
+(`.classpath.template`, the component template, `.settings`), so it fits any release; `ob_eclipse.py check` verifies it. `src-test` (OpenbravoTest) is not needed.
 The full guide is installed with the kit as `.claude/openbravo/eclipse-guide.md`
 (source: `template/.claude/openbravo/eclipse-guide.md`). It covers which Eclipse version fits your Openbravo release
-(Java 7 projects need Eclipse 2024-06 or older), setup in order, the two webapp copies, the daily loop and troubleshooting.
+(chosen by the project's compliance level; 1.7 or older needs Eclipse 2024-06 or older), setup in order, the two webapp copies, the daily loop and troubleshooting.
 
 ## Commands
 
@@ -216,7 +234,7 @@ Agents: `ob-tracer` (read-only: where does this moment happen, which hook fires 
 | `.claude/openbravo/java-index.md`, `ui-index.md`, `ui-kinds.md`, `extension-points.md` | generated knowledge indexes (grep them; `ui-kinds.md` is the full kind lookup table) |
 | `.claude/openbravo/module-roles.md` | business role per module (yours; never overwritten) |
 | `.claude/openbravo/config.json`, `guard.json` | instance facts (repos, Tomcat, JDK, In Development modules) and read-only paths |
-| `.claude/openbravo/bin/` | `ob_scan`, `ob_deploy`, `ob_setup`, `ob_eclipse`; hooks `guard_core` (blocks core edits), `guard_bash` (asks before destructive commands), `ob_sync` (syncs web files) |
+| `.claude/openbravo/bin/` | `ob_scan`, `ob_deploy`, `ob_setup`, `ob_eclipse`; hooks `guard_core` (blocks core edits), `guard_bash` (asks before destructive commands), `ob_sync` (syncs web files), `ob_status` (session-start reminder of open `/ob-start` steps) |
 | `docs/ob/architecture.md`, `docs/ob/changes/` | local notes; the scanner rewrites only the generated block |
 
 `OB_ALLOW_CORE_EDIT=1 claude` unblocks Edit/Write on core for one session; shell writes and destructive commands still ask.

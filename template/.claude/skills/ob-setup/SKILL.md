@@ -27,7 +27,12 @@ show what a step will do, run it only after the user agrees, then re-check.
    - Then `link ... --apply`, rescan (`ob_scan.py`), and confirm new repo roles via /ob-map.
    - `ob_setup.py export` saves the current links to `.claude/openbravo/module-links.txt`; `link --list <file> --apply`
      recreates them on another machine or instance.
-3. **Database and first build**: `ob_setup.py commands [--dump <file>]` prints createdb / restore / build / start in
-   order. Run them one by one through Bash; the hook asks before each DB-changing step. Stop at the first failure and
-   use the doctor again.
+3. **Config, database and first build**: `ob_setup.py commands [--dump <file>]` prints the steps in order. Without
+   `config/Openbravo.properties` it prints only the setup part (non-interactive `ant setup` when the release supports
+   it, else `ob_setup.py templates --apply`, then the properties line); after those, run `commands` again for the
+   database part (role, `pgpass`, createdb, restore, build, start). Ask the user for DB name, user, host and port.
+   Lines starting with `!` are the user's: show them and wait (they hold a password or need sudo); never run them or
+   put a password in a Bash command. Run the other lines one by one through Bash; the hook asks before each
+   DB-changing step. Stop at the first failure and use the doctor again. If `pg_restore` fails on extensions or
+   ownership, show the error: restoring as the postgres superuser is the user's call.
 4. Report what changed, what is still open, and the next command the user should expect.

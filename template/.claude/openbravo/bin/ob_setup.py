@@ -2,12 +2,18 @@
 """Set up / check an Openbravo dev instance. Detects and reports; only non-destructive changes are made, and only with --apply.
 
   ob_setup.py check                         doctor: JDK/ant/Tomcat/DB/properties/links, with the fix for each problem
-  ob_setup.py link <repo or folder>... [--list FILE] [--apply]
-                                            symlink modules from repos into modules/ (by javapackage); dry run by default
+  ob_setup.py link <repo or folder>... [--list FILE] [--repair-only] [--apply]
+                                            symlink modules from repos into modules/ (by javapackage); dry run by default.
+                                            Broken links (instance copied from another machine) are repaired to the
+                                            repo copy whose path ends like the old target; --repair-only adds nothing new
   ob_setup.py export [--out FILE]           write the current modules/ links to a list file (reusable with link --list)
   ob_setup.py properties --set KEY=VALUE... [--apply]
                                             change Openbravo.properties keys (backup first); dry run by default
-  ob_setup.py commands [--dump FILE]        print the DB create/restore and first-build commands, in order (never runs them)
+  ob_setup.py templates [--apply]           create missing config files from config/*.template (what `ant setup` does
+                                            first; for releases whose ant setup is interactive only). Never overwrites
+  ob_setup.py pgpass [--apply]              add bbdd.user/bbdd.password to ~/.pgpass ($PGPASSFILE) so createdb, pg_restore
+                                            and psql run without a password prompt (Claude's shell cannot answer one)
+  ob_setup.py commands [--dump FILE]        print the setup, DB create/restore and first-build commands, in order (never runs them)
 
 Anything that replaces or deletes (repointing a link, dropping a DB, update.database) is printed as a command for
 Claude to run through Bash, where the safety hook asks the user.
@@ -129,6 +135,25 @@ def find_link_scripts(ob_root, repos):
 
 
 # ------------------------------------------------------------------ check
+def foreign_paths(ob_root):
+    """{config file: [paths]} for absolute paths into home folders that don't exist on this machine: an instance
+    copied from another developer keeps their paths in generated config files (setup never rewrites existing ones)."""
+    out = {}
+    conf = Path(ob_root, "config")
+    files = [f for f in sorted(conf.glob("*")) if f.is_file() and not f.name.endswith((".template", ".bak"))
+             and (f.suffix in (".xml", ".wsdd") or f.name == "Openbravo.properties")]
+    for f in files:
+        try:
+            txt = f.read_text(errors="ignore")
+        except OSError:
+            continue
+        hits = sorted({m.group(0) for m in re.finditer(r"/(?:home|Users)/[^/\s\"'<>]+[^\s\"'<>]*", txt)
+                       if not Path(*Path(m.group(0)).parts[:3]).exists()})
+        if hits:
+            out[f.name] = hits
+    return out
+
+
 def cmd_check(cfg, a):
     ob = cfg.get("openbravo_root")
     probs, ok = [], []
@@ -172,20 +197,39 @@ def cmd_check(cfg, a):
                 probs.append(f"Shell {var}={val} is another Tomcat; plain `ant` would deploy there "
                              f"(build.xml uses $CATALINA_BASE, else $CATALINA_HOME). Use `ob_deploy.py ant ...`.")
         rt = ob_deploy.live_runtime(cfg)
-        if not rt.get("live_webapp_exists"):
+        mode = rt.get("server_mode")
+        ok.append(f"server_mode: {mode}" + ("" if rt.get("server_mode_set") else " (inferred)"))
+        if not rt.get("server_mode_set"):
+            probs.append(f"server_mode not set (acting as {mode}): choose who runs Tomcat with "
+                         "`ob_deploy.py mode standalone|eclipse` (ask the user)")
+        if mode == "standalone" and rt.get("eclipse_server_running"):
+            probs.append("server_mode is standalone but Eclipse's server is running this webapp: stop it in Eclipse, or "
+                         "switch with `ob_deploy.py mode eclipse`")
+        if mode == "eclipse" and rt.get("kit_tomcat_running"):
+            probs.append("server_mode is eclipse but the Tomcat Claude started is still running (port clash with Eclipse's "
+                         "server): `ob_deploy.py tomcat stop`")
+        if mode == "eclipse" and not rt.get("live_webapp"):
+            probs.append("server_mode is eclipse but Eclipse's webapp copy is unknown: start the server in Eclipse once, "
+                         "then `ob_eclipse.py verify`")
+        if not rt.get("live_webapp_exists") and mode == "standalone":
             probs.append(f"Webapp {rt.get('live_webapp')} is not deployed yet: a successful `ob_deploy.py ant smartbuild` creates it.")
         if rt.get("other_tomcats"):
             probs.append(f"Other Tomcat processes running: {rt['other_tomcats']} (port clash possible).")
 
     # properties / DB
     if not inst["properties_found"]:
-        probs.append("config/Openbravo.properties missing: create it from config/Openbravo.properties.template "
-                     "(`ob_setup.py properties --set ...`) or run `ant setup`.")
+        probs.append("config/Openbravo.properties missing: `ob_setup.py commands` prints the setup steps "
+                     "(non-interactive `ant setup` where the release supports it, else `ob_setup.py templates`).")
     elif not inst["source_path_ok"]:
         probs.append(f"source.path={inst['source_path']} is not this instance ({ob}); ant uses it. "
                      f"Fix: ob_setup.py properties --set source.path={ob} --apply")
     else:
         ok.append("Openbravo.properties: source.path matches")
+    for name, paths in foreign_paths(ob).items():
+        tmpl = Path(ob, "config", name + ".template")
+        probs.append(f"config/{name} points into another machine's home: {', '.join(paths[:2])}"
+                     + (f". Compare with {tmpl.name} and use its value (then rebuild or copy it to WEB-INF)"
+                        if tmpl.is_file() else ". Fix the path for this machine"))
     dev, why = ob_instance.in_development_modules(ob)
     if dev is None:
         probs.append(f"Database: {why}")
@@ -247,8 +291,32 @@ def read_list(path):
     return want
 
 
+def entry_for(mdir, pkg, folder):
+    """modules/<javapackage>, unless only an entry named after the repo folder exists (the team's own naming, e.g. a
+    case difference): then that one."""
+    dst, alt = mdir / pkg, mdir / folder
+    return alt if folder != pkg and not os.path.lexists(dst) and os.path.lexists(alt) else dst
+
+
+def best_match(old_target, options):
+    """For a broken link (instance copied from another machine): the copy whose path ends like the old target, since
+    repo folders keep their names when only the home directory changes. None unless one copy wins clearly."""
+    old = Path(old_target).parts
+
+    def tail(o):
+        n = 0
+        while n < min(len(o.parts), len(old)) and o.parts[-1 - n] == old[-1 - n]:
+            n += 1
+        return n
+    scored = sorted(((tail(o), str(o), o) for o in options), reverse=True)
+    if scored and scored[0][0] >= 2 and (len(scored) == 1 or scored[1][0] < scored[0][0]):
+        return scored[0][2]
+    return None
+
+
 def link_plan(ob_root, sources, wanted=None):
-    """Decisions per javapackage: (action, javapackage, detail). Actions: create, ok, conflict, blocked, duplicate, missing."""
+    """Decisions per javapackage: (action, javapackage, detail). Actions: create, repair, ok, conflict, blocked, duplicate,
+    missing. create/repair carry the link target as detail."""
     mdir = Path(ob_root) / "modules"
     cands = defaultdict(list)
     for s in sources:
@@ -263,13 +331,18 @@ def link_plan(ob_root, sources, wanted=None):
             pref = Path(wanted[pkg]).expanduser()
             pref = pref if pref.is_absolute() else (mdir / pref)
             options = [Path(os.path.realpath(pref))] if pref.exists() else options
-        dst = mdir / pkg
+        dst = entry_for(mdir, pkg, options[0].name) if options else mdir / pkg
         current = os.path.realpath(dst) if dst.is_symlink() else None
         if not options:
             decisions.append(("missing", pkg, "in the list but not found in the given repos"))
         elif dst.is_symlink() and not dst.exists():
-            decisions.append(("conflict", pkg, f"broken link -> {os.readlink(dst)}; fix: rm '{dst}' && "
-                                               f"ln -s '{os.path.relpath(options[0], mdir)}' '{dst}'"))
+            # a dangling link holds nothing: replacing it loses no data, so --apply repairs it
+            pick = options[0] if len(options) == 1 else best_match(os.readlink(dst), options)
+            if pick:
+                decisions.append(("repair", pkg, str(pick)))
+            else:
+                decisions.append(("duplicate", pkg, f"broken link -> {os.readlink(dst)}; found in several places, "
+                                                    "pick one: " + ", ".join(map(str, options))))
         elif dst.exists() and not dst.is_symlink():
             decisions.append(("blocked", pkg, f"a real folder is in the way ({dst}); left untouched"
                               + (f" (repo copies: {', '.join(map(str, options))})" if options else "")))
@@ -286,6 +359,26 @@ def link_plan(ob_root, sources, wanted=None):
     return decisions
 
 
+def importers(mdir, javapackage, limit=3):
+    """Linked modules whose Java imports the given module's package: skipping it would break their compile."""
+    rx = re.compile(r"^\s*import\s+(?:static\s+)?" + re.escape(javapackage) + r"\.", re.M)
+    out = []
+    for m in sorted(mdir.iterdir()):
+        src = m / "src"
+        if m.name == javapackage or not src.is_dir():
+            continue
+        for f in src.rglob("*.java"):
+            try:
+                if rx.search(f.read_text(errors="ignore")):
+                    out.append(m.name)
+                    break
+            except OSError:
+                continue
+        if len(out) >= limit:
+            break
+    return out
+
+
 def cmd_link(cfg, a):
     ob = cfg.get("openbravo_root")
     if not a.sources and not a.list:
@@ -295,19 +388,30 @@ def cmd_link(cfg, a):
     sources = a.sources  # list entries carry their own targets (relative to modules/)
     decisions = link_plan(ob, sources, wanted)
     mdir = Path(ob) / "modules"
-    made = 0
-    for action, pkg, detail in decisions:
-        if action == "create" and a.apply:
-            (mdir / pkg).symlink_to(os.path.relpath(detail, mdir))
-            made += 1
-        if action != "ok" or a.verbose:
-            print(f"{action:9} {pkg}: {detail}")
+    made = repaired = 0
     counts = defaultdict(int)
-    for d in decisions:
-        counts[d[0]] += 1
-    print("Summary: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) + (f"; created {made} link(s)." if a.apply
-          else ("; dry run, add --apply to create the links." if counts["create"] else "")))
-    if made:
+    for action, pkg, detail in decisions:
+        dst = entry_for(mdir, pkg, Path(detail).name) if action in ("create", "repair") else None
+        if action == "create" and getattr(a, "repair_only", False):
+            users = importers(mdir, pkg)
+            action, detail = "skipped", f"{detail} (new module; --repair-only)" + (
+                f" WARNING: {', '.join(users)} import(s) its classes; the build fails without it" if users else "")
+        elif action == "create" and a.apply:
+            dst.symlink_to(os.path.relpath(detail, mdir))
+            made += 1
+        elif action == "repair" and a.apply:
+            old = os.readlink(dst)
+            dst.unlink()  # dangling symlink only (checked by link_plan): no data behind it
+            dst.symlink_to(os.path.relpath(detail, mdir))
+            repaired += 1
+            detail = f"{detail} (was -> {old})"
+        counts[action] += 1
+        if action != "ok" or a.verbose:
+            print(f"{action:9} {pkg}: {detail}" + (f" [as modules/{dst.name}]" if dst is not None and dst.name != pkg else ""))
+    print("Summary: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) +
+          (f"; created {made}, repaired {repaired} link(s)." if a.apply
+           else ("; dry run, add --apply to create/repair the links." if counts["create"] or counts["repair"] else "")))
+    if made or repaired:
         print("Next: rescan (`python3 .claude/openbravo/bin/ob_scan.py`) and confirm new repo roles (/ob-map). New modules exist "
               "in the DB only after `python3 .claude/openbravo/bin/ob_deploy.py ant smartbuild -Dlocal=no` (asks first).")
     return 0
@@ -329,6 +433,10 @@ def cmd_export(cfg, a):
 
 
 # ------------------------------------------------------------------ properties
+def shown(key, value):
+    return "'***'" if "password" in key.lower() and value else repr(value)
+
+
 def cmd_properties(cfg, a):
     ob = cfg.get("openbravo_root")
     path = Path(ob, "config/Openbravo.properties")
@@ -345,11 +453,11 @@ def cmd_properties(cfg, a):
         if "=" in line and not line.lstrip().startswith("#") and k in sets:
             old = line.split("=", 1)[1]
             if old != sets[k]:
-                print(f"{k}: {old!r} -> {sets[k]!r}")
+                print(f"{k}: {shown(k, old)} -> {shown(k, sets[k])}")
             lines[i] = f"{k}={sets[k]}"
             seen.add(k)
     for k in sets.keys() - seen:
-        print(f"{k}: (new) -> {sets[k]!r}")
+        print(f"{k}: (new) -> {shown(k, sets[k])}")
         lines.append(f"{k}={sets[k]}")
     if not a.apply:
         print("Dry run; add --apply to write (a backup is kept).")
@@ -364,26 +472,100 @@ def cmd_properties(cfg, a):
     return 0
 
 
+# ------------------------------------------------------------------ config templates
+def cmd_templates(cfg, a):
+    conf = Path(cfg["openbravo_root"], "config")
+    todo = [t for t in sorted(conf.glob("*.template")) if not Path(str(t)[:-len(".template")]).exists()]
+    if not todo:
+        print("Every config/*.template already has its file.")
+        return 0
+    for t in todo:
+        print(f"{'create' if a.apply else 'would create'} config/{t.stem} from {t.name}")
+        if a.apply:
+            shutil.copy2(t, conf / t.stem)
+    if not a.apply:
+        print("Dry run; add --apply to create them (existing files are never touched).")
+    return 0
+
+
+# ------------------------------------------------------------------ ~/.pgpass
+def db_props(ob):
+    p = ob_instance.read_properties(Path(ob, "config/Openbravo.properties"))
+    m = re.match(r"jdbc:postgresql://([^:/]+)(?::(\d+))?", p.get("bbdd.url", ""))
+    host, port = (m.group(1), m.group(2) or "5432") if m else ("localhost", "5432")
+    return host, port, p.get("bbdd.sid"), p.get("bbdd.user"), p.get("bbdd.password")
+
+
+def pgpass_esc(s):
+    return s.replace("\\", "\\\\").replace(":", "\\:")
+
+
+def cmd_pgpass(cfg, a):
+    host, port, _, user, pw = db_props(cfg["openbravo_root"])
+    if not user or not pw:
+        print("bbdd.user / bbdd.password not set in config/Openbravo.properties: set them first (ob_setup.py properties).")
+        return 2
+    path = Path(os.environ.get("PGPASSFILE") or Path.home() / ".pgpass")
+    key = ":".join(map(pgpass_esc, (host, port, "*", user))) + ":"
+    entry = key + pgpass_esc(pw)
+    lines = path.read_text().splitlines() if path.is_file() else []
+    if entry in lines:
+        print(f"{path} already has {key}***")
+        return 0
+    old = [l for l in lines if l.startswith(key)]
+    print(f"{'replace' if old else 'add'} {key}*** in {path} (password from Openbravo.properties)")
+    if not a.apply:
+        print("Dry run; add --apply to write it (file mode 600).")
+        return 0
+    path.write_text("\n".join([l for l in lines if not l.startswith(key)] + [entry]) + "\n")
+    path.chmod(0o600)
+    return 0
+
+
 # ------------------------------------------------------------------ commands to run (printed only)
 def cmd_commands(cfg, a):
-    inst = ob_instance.instance_settings(cfg["openbravo_root"])
-    b = inst["bbdd"]
-    m = re.match(r"jdbc:postgresql://([^:/]+)(?::(\d+))?", b.get("url", ""))
-    host, port = (m.group(1), m.group(2) or "5432") if m else ("localhost", "5432")
+    ob = cfg["openbravo_root"]
     me = "python3 .claude/openbravo/bin/ob_deploy.py"
-    conn = f"-h {host} -p {port} -U {b.get('user', 'postgres')}"
+    setup = "python3 .claude/openbravo/bin/ob_setup.py"
+    if not ob_instance.instance_settings(ob)["properties_found"]:
+        noninteractive = "nonInteractive" in Path(ob, "build.xml").read_text(errors="ignore")
+        steps = [f"{me} ant setup -DnonInteractive=true -DacceptLicense=true   # creates the config files from their templates"
+                 if noninteractive else
+                 f"{setup} templates --apply   # this release's `ant setup` is interactive only; same file copies",
+                 f"! {setup} properties --set bbdd.url=jdbc:postgresql://<host>:<port> --set bbdd.sid=<db> "
+                 f"--set bbdd.user=<user> --set bbdd.password=<password> --set source.path={ob} --apply"
+                 "   # the USER runs this (`!` keeps the password out of the chat)"]
+        print_steps(steps)
+        print("Then run `ob_setup.py commands` again: the database and build steps need these values.")
+        return 0
+    host, port, db, user, _ = db_props(ob)
+    db, user = db or "<db>", user or "<user>"
+    conn = f"-w -h {host} -p {port} -U {user}"  # -w: fail instead of waiting for a password nobody can type
     steps = []
     if a.dump:
-        steps += [f"createdb {conn} {b.get('sid', '<db>')}",
-                  f"pg_restore {conn} -d {b.get('sid', '<db>')} --no-owner '{a.dump}'"
-                  if not a.dump.endswith(".sql") else f"psql {conn} -d {b.get('sid', '<db>')} -f '{a.dump}'"]
-    steps += [f"{me} ant smartbuild -Dlocal=no   # updates the DB to the code's model, builds, deploys (asks first)",
-              f"{me} tomcat start"]
-    print("Run these in order, one Bash call each (the safety hook asks for the DB-changing ones):")
-    for i, s in enumerate(steps, 1):
-        print(f"  {i}. {s}")
+        steps += [f"! sudo -u postgres createuser --login --createdb --createrole --pwprompt {user}"
+                  "   # the USER runs this, only if the role does not exist yet; type bbdd.password at the prompt",
+                  f"{setup} pgpass --apply   # lets the next commands use bbdd.password without a prompt",
+                  f"createdb {conn} {db}",
+                  f"pg_restore {conn} -d {db} --no-owner -j {min(4, os.cpu_count() or 1)} '{a.dump}'"
+                  if not a.dump.endswith(".sql") else f"psql {conn} -d {db} -f '{a.dump}'"]
+    if not (ob_deploy.live_runtime(cfg) or {}).get("live_webapp_exists"):
+        # first build here: build/ may hold another machine's or another branch's output, which smartbuild trusts
+        steps += [f"{me} ant update.database   # DB to the code's model, installs newly linked modules (asks first)",
+                  f"{me} ant compile.complete.deploy   # first build: full compile from scratch, then deploy"]
+    else:
+        steps += [f"{me} ant smartbuild -Dlocal=no   # DB update + incremental build + deploy (asks first)"]
+    steps += [f"{me} tomcat start"]
+    print_steps(steps)
     print("Check first: `ob_setup.py check` has no JDK/Tomcat/source.path problems.")
     return 0
+
+
+def print_steps(steps):
+    print("Run these in order, one Bash call each (the safety hook asks for the DB-changing ones). "
+          "Lines starting with `!` are for the user to type in the prompt; Claude never runs them:")
+    for i, s in enumerate(steps, 1):
+        print(f"  {i}. {s}")
 
 
 def main(argv=None):
@@ -395,10 +577,15 @@ def main(argv=None):
     p.add_argument("--list")
     p.add_argument("--apply", action="store_true")
     p.add_argument("--verbose", action="store_true")
+    p.add_argument("--repair-only", action="store_true", help="only repair broken links; link no new modules")
     p = sub.add_parser("export")
     p.add_argument("--out")
     p = sub.add_parser("properties")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
+    p.add_argument("--apply", action="store_true")
+    p = sub.add_parser("templates")
+    p.add_argument("--apply", action="store_true")
+    p = sub.add_parser("pgpass")
     p.add_argument("--apply", action="store_true")
     p = sub.add_parser("commands")
     p.add_argument("--dump")
@@ -408,7 +595,7 @@ def main(argv=None):
         print("No openbravo_root in .claude/openbravo/config.json; run install.py or ob_scan.py --openbravo <dir> first.")
         return 2
     return {"check": cmd_check, "link": cmd_link, "export": cmd_export, "properties": cmd_properties,
-            "commands": cmd_commands}[a.cmd](cfg, a)
+            "templates": cmd_templates, "pgpass": cmd_pgpass, "commands": cmd_commands}[a.cmd](cfg, a)
 
 
 if __name__ == "__main__":

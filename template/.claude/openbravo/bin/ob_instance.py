@@ -6,6 +6,7 @@ repos, plus possibly real folders. Nothing here assumes a path layout, a repo co
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 PLATFORM_PREFIX = "org.openbravo."  # the platform vendor's own namespace; only used to *suggest* a repo role
@@ -137,32 +138,73 @@ def tomcat_processes(proc="/proc"):
     return out
 
 
+SERVER_MODES = {
+    "standalone": "Claude runs Tomcat itself (ant build -> <tomcat>/webapps, start/stop/restart, debug port 8000 for any "
+                  "IDE). No Eclipse needed; Eclipse can still edit and attach as a remote debugger.",
+    "eclipse": "Eclipse's server runs Tomcat (it publishes to its own wtpwebapps copy). Claude builds with ant but never "
+               "starts or stops Tomcat; it tells you when to restart the server in Eclipse.",
+}
+
+
+def ask_server_mode(default="standalone", stream_in=None, stream_out=None):
+    """Interactive choice (install.py, `ob_deploy.py mode` in a terminal). Enter keeps the default."""
+    stream_in, stream_out = stream_in or sys.stdin, stream_out or sys.stdout
+    names = list(SERVER_MODES)
+    stream_out.write("How should Tomcat run for this instance?\n")
+    for i, n in enumerate(names, 1):
+        stream_out.write(f"  {i}. {n}{' (default)' if n == default else ''}: {SERVER_MODES[n]}\n")
+    while True:
+        stream_out.write(f"Choose 1-{len(names)} [{names.index(default) + 1}]: ")
+        stream_out.flush()
+        ans = (stream_in.readline() or "").strip().lower()
+        if not ans:
+            return default
+        if ans.isdigit() and 1 <= int(ans) <= len(names):
+            return names[int(ans) - 1]
+        if ans in names:
+            return ans
+
+
 def runtime(cfg, settings, cli=None, procs=None):
-    """Tomcat/Java locations (CLI > existing config > env) and the live webapp (running process > config)."""
+    """Tomcat/Java locations (CLI > existing config > env) and the live webapp. cfg["server_mode"] decides who owns
+    Tomcat: "standalone" (Claude, <base>/webapps) or "eclipse" (Eclipse's server, its wtpwebapps copy). Without a mode
+    (configs from before it existed) a running Eclipse server means eclipse, as the kit used to infer."""
     cli = cli or {}
     old = cfg.get("tomcat", {})
     t = {}
     for key, env in (("catalina_home", "CATALINA_HOME"), ("catalina_base", "CATALINA_BASE"), ("java_home", "JAVA_HOME")):
         t[key] = cli.get(key) or old.get(key) or os.environ.get(env)
         t[key + "_from"] = "cli" if cli.get(key) else "config" if old.get(key) else "env" if os.environ.get(env) else None
+    if (t["catalina_home_from"] == "cli" and t["catalina_base_from"] == "config"
+            and old.get("catalina_base") == old.get("catalina_home")):
+        # switching Tomcat with --catalina-home: a base that was just the old home follows the new home
+        t["catalina_base"] = t["catalina_home"]
     if t["catalina_base_from"] == "env" and t["catalina_home_from"] in ("cli", "config"):
         # a Tomcat chosen for this instance beats a CATALINA_BASE left in the shell for another Tomcat
         t["catalina_base"], t["catalina_base_from"] = t["catalina_home"], t["catalina_home_from"]
     t["catalina_base"] = t["catalina_base"] or t["catalina_home"]
+    if old.get("jpda_address"):  # set by hand (e.g. port 8000 taken); a rescan must not drop it
+        t["jpda_address"] = old["jpda_address"]
     ctx = settings["context_name"]
     procs = tomcat_processes() if procs is None else procs
-    mine = None
-    for p in procs:
-        if p["wtp_deploy"] and Path(p["wtp_deploy"], ctx).is_dir():
-            mine = dict(p, owner="eclipse", live_webapp=str(Path(p["wtp_deploy"], ctx)))
-        elif p["catalina_base"] and t["catalina_base"] and os.path.realpath(p["catalina_base"]) == os.path.realpath(t["catalina_base"]):
-            mine = dict(p, owner="standalone", live_webapp=str(Path(p["catalina_base"], "webapps", ctx)))
-        if mine:
-            break
+    eclipse_p = next((p for p in procs if p["wtp_deploy"] and Path(p["wtp_deploy"], ctx).is_dir()), None)
+    kit_p = next((p for p in procs if not p["wtp_deploy"] and p["catalina_base"] and t["catalina_base"]
+                  and os.path.realpath(p["catalina_base"]) == os.path.realpath(t["catalina_base"])), None)
+    mode = cfg.get("server_mode") or ("eclipse" if eclipse_p else "standalone")
+    t["server_mode"], t["server_mode_set"] = mode, bool(cfg.get("server_mode"))
+    t["eclipse_server_running"], t["kit_tomcat_running"] = bool(eclipse_p), bool(kit_p)
+    if eclipse_p:  # remembered, so JS sync and verify know Eclipse's copy while its server is stopped
+        t["eclipse_webapp"] = str(Path(eclipse_p["wtp_deploy"], ctx))
+    else:
+        t["eclipse_webapp"] = old.get("eclipse_webapp")
+    mine = eclipse_p if mode == "eclipse" else kit_p
     t["running"] = bool(mine)
     t["pid"] = mine["pid"] if mine else None
-    t["owner"] = mine["owner"] if mine else ("standalone" if t["catalina_base"] else None)
-    t["live_webapp"] = mine["live_webapp"] if mine else (str(Path(t["catalina_base"], "webapps", ctx)) if t["catalina_base"] else None)
+    t["owner"] = mode
+    if mode == "eclipse":
+        t["live_webapp"] = t["eclipse_webapp"]
+    else:
+        t["live_webapp"] = str(Path(t["catalina_base"], "webapps", ctx)) if t["catalina_base"] else None
     t["live_webapp_exists"] = bool(t["live_webapp"]) and Path(t["live_webapp"]).is_dir()
     t["other_tomcats"] = [p["catalina_base"] or p["wtp_deploy"] for p in procs if not mine or p["pid"] != mine["pid"]]
     if t["catalina_base"]:
@@ -184,5 +226,6 @@ def in_development_modules(ob_root, timeout=10):
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, f"psql not usable: {e.__class__.__name__}"
     if r.returncode:
-        return None, "psql failed: " + (r.stderr.strip().splitlines() or ["?"])[-1][:200]
+        lines = r.stderr.strip().splitlines() or ["?"]  # the ERROR/FATAL line, not the trailing caret/LINE context
+        return None, "psql failed: " + next((l for l in lines if "ERROR" in l or "FATAL" in l), lines[0])[:200]
     return [x for x in r.stdout.split() if x], None

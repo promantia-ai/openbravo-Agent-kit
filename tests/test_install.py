@@ -1,5 +1,7 @@
 """v2 install: local-only files, v1 settings move, git exclude, architecture notes preserved."""
 import json
+import os
+import re
 import subprocess
 import sys
 import unittest
@@ -17,7 +19,7 @@ class InstallTest(unittest.TestCase):
 
     def install(self, *extra):
         r = subprocess.run([sys.executable, str(ROOT / "install.py"), str(self.ob), "--custom-prefix", "com.acme", *extra],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL)  # no terminal: never prompts
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
@@ -38,6 +40,44 @@ class InstallTest(unittest.TestCase):
         cfg = json.loads((self.ob / ".claude/openbravo/config.json").read_text())
         self.assertEqual(cfg["tomcat"]["catalina_home"], str(self.t / "tomcat"))
         self.assertEqual(cfg["tomcat"]["java_home"], str(self.t / "jdk"))
+
+    def test_server_mode(self):
+        cfg = lambda: json.loads((self.ob / ".claude/openbravo/config.json").read_text())
+        out = self.install()
+        self.assertEqual(cfg()["server_mode"], "standalone")  # no terminal to ask: default
+        self.assertIn("ob_deploy.py mode eclipse", out)
+        self.install("--server-mode", "eclipse")
+        self.assertEqual(cfg()["server_mode"], "eclipse")
+        self.install()  # rerun without the flag keeps the choice
+        self.assertEqual(cfg()["server_mode"], "eclipse")
+
+    def test_session_start_reminder(self):
+        self.install()
+        s = json.loads((self.ob / ".claude/settings.local.json").read_text())
+        self.assertIn("ob_status.py", json.dumps(s["hooks"]["SessionStart"]))
+        kit = self.ob / ".claude/openbravo"
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=str(self.ob))
+        status = lambda *a: subprocess.run([sys.executable, str(kit / "bin/ob_status.py"), *a], env=env,
+                                           capture_output=True, text=True, stdin=subprocess.DEVNULL, check=True).stdout
+        msg = json.loads(status())["systemMessage"]
+        for part in ("repo(s)", "custom module(s)", "first build", "6 heading(s) empty"):
+            self.assertIn(part, msg)
+        subprocess.run([sys.executable, str(kit / "bin/ob_scan.py"), "--confirm-suggested", "--no-runtime"],
+                       capture_output=True, check=True)
+        (kit / "module-roles.md").write_text("".join(f"- `{m}` — x.\n" for m in ("com.acme.pos", "com.acme.util", "com.acme.local")))
+        arch = self.ob / "docs/ob/architecture.md"
+        arch.write_text(re.sub(r"(### .+\n)", r"\1- n/a\n", arch.read_text()))
+        self.assertRegex(json.loads(status())["systemMessage"], r"finished: environment check, first build and login\. ")
+        import pty
+        master, slave = pty.openpty()  # run by hand in a terminal: plain text, not hook JSON
+        out = subprocess.run([sys.executable, str(kit / "bin/ob_status.py")], env=env, stdin=slave,
+                             capture_output=True, text=True, check=True).stdout
+        os.close(master), os.close(slave)
+        self.assertIn("Openbravo setup: still open\n  - environment check", out)
+        status("--done")
+        self.assertEqual(status(), "")  # all done: silent
+        (kit / "config.json").write_text("{broken")
+        self.assertEqual(status(), "")  # errors never break session start
 
     def test_v1_settings_entries_move_out(self):
         (self.ob / ".claude").mkdir()
