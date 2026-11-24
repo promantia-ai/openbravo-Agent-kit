@@ -18,6 +18,7 @@ import ob_hook  # noqa: E402
 
 FIX = test_instance.ROOT / "tests/fixtures/payloads/claude"
 CODEX = test_instance.ROOT / "tests/fixtures/payloads/codex"
+AG = test_instance.ROOT / "tests/fixtures/payloads/antigravity"
 
 
 class HookTest(unittest.TestCase):
@@ -398,6 +399,115 @@ class HookTest(unittest.TestCase):
         (notes / "codex.md").unlink()
         _, out, _ = self.run_hook("session", self.cx("session-SessionStart"), agent="codex")
         self.assertIn("THE-RULES", json.loads(out)["hookSpecificOutput"]["additionalContext"])
+
+    # ---- Antigravity (payloads recorded live; a reply of {} DENIES, so every pre event gets a decision)
+    def ag(self, name, tool=None, **args):
+        d = json.loads((AG / f"{name}.json").read_text().replace("/OB", str(self.ob)))
+        if "toolCall" in d:
+            d["toolCall"]["name"] = tool or d["toolCall"]["name"]
+            d["toolCall"].setdefault("args", {}).update({k: str(v) for k, v in args.items()})
+        return d
+
+    def ag_pre(self, name, tool=None, **args):
+        code, out, _ = self.run_hook("pre", self.ag(name, tool, **args), agent="antigravity")
+        self.assertEqual(code, 0)
+        return json.loads(out)
+
+    def ag_cmd(self, cmd):
+        return self.ag_pre("pre-run_command", CommandLine=cmd)
+
+    def test_ag_recorded_fixtures_ask(self):
+        for n in ("pre-write_file", "pre-edit_file", "pre-read_file", "pre-run_command", "pre-run_command-redirect",
+                  "pre-invoke_subagent", "pre-send_message"):
+            with self.subTest(n=n):
+                self.assertEqual(self.ag_pre(n), {"decision": "ask"})
+        self.assertEqual(self.errors(), "")
+
+    def test_ag_edit_core_denied(self):
+        for tool, key in (("edit_file", "Path"), ("write_file", "Path"), ("write_to_file", "TargetFile"),
+                          ("replace_file_content", "TargetFile"), ("multi_replace_file_content", "TargetFile")):
+            with self.subTest(tool=tool):
+                out = self.ag_pre("pre-edit_file", tool, **{key: self.ob / "src-core/X.java"})
+                self.assertEqual(out["decision"], "deny")
+                self.assertIn("src-core/X.java", out["reason"])
+                self.assertTrue(out["reason"].endswith("run it yourself in your terminal."))
+
+    def test_ag_edit_agents_hooks_denied(self):
+        self.assertEqual(self.ag_pre("pre-write_file", Path=self.ob / ".agents/hooks.json")["decision"], "deny")
+
+    def test_ag_edit_custom_ask(self):
+        self.assertEqual(self.ag_pre("pre-edit_file", Path=self.repo_a / "com.acme.pos/a.txt"), {"decision": "ask"})
+
+    def test_ag_read_core_not_denied(self):
+        self.assertEqual(self.ag_pre("pre-read_file", Path=self.ob / "src-core/X.java"), {"decision": "ask"})
+        self.assertEqual(self.errors(), "")
+
+    def test_ag_rm_force_ask(self):
+        out = self.ag_cmd("rm -rf build")
+        self.assertEqual(out["decision"], "force_ask")
+        self.assertIn("Openbravo safety check", out["reason"])
+
+    def test_ag_deny_mode_terminal_sentence(self):
+        cfg = json.loads((self.kit / "config.json").read_text())
+        (self.kit / "config.json").write_text(json.dumps(dict(cfg, bash_guard_mode="deny")))
+        out = self.ag_cmd("rm -rf build")
+        self.assertEqual(out["decision"], "deny")
+        self.assertTrue(out["reason"].endswith("If you really want this, run it yourself in your terminal."))
+        self.assertNotIn("`!", out["reason"])
+
+    def test_ag_kit_script_auto_approve(self):
+        self.assertEqual(self.ag_cmd("python3 .openbravo-kit/bin/ob_deploy.py status"), {"decision": "allow"})
+
+    def test_ag_no_objection_is_ask(self):
+        self.assertEqual(self.ag_cmd("ls"), {"decision": "ask"})
+
+    def test_ag_dangerous_before_approve(self):
+        self.assertEqual(self.ag_cmd("python3 .openbravo-kit/bin/ob_deploy.py ant update.database")["decision"], "force_ask")
+
+    def test_ag_smuggle_not_approved(self):
+        for cmd in ("ant smartbuild; rm -rf x", "ant smartbuild && ls", "ant smartbuild | tee x", "ant smartbuild $(id)",
+                    "ant smartbuild `id`", "ant smartbuild > f", "ant smartbuild -f evil.xml", "ant smartbuild\nls"):
+            with self.subTest(cmd=cmd):
+                self.assertNotEqual(self.ag_cmd(cmd).get("decision"), "allow")
+
+    def test_ag_unknown_tool_guarded_path_denied(self):
+        out = self.ag_pre("pre-edit_file", "FancyEdit", Path=self.ob / "src-core/A.java")
+        self.assertEqual(out["decision"], "deny")
+        self.assertIn("FancyEdit", self.errors())
+
+    def test_ag_guard_exception_denies(self):
+        with mock.patch.object(guard_bash, "decide_reasons", side_effect=RuntimeError("boom")):
+            self.assertEqual(self.ag_cmd("ls")["decision"], "deny")
+        self.assertIn("boom", self.errors())
+
+    def test_ag_unparseable_denies(self):
+        with mock.patch.object(sys, "stdin", io.StringIO("not json")), redirect_stdout(io.StringIO()) as out:
+            os.environ["CLAUDE_PROJECT_DIR"] = str(self.ob)
+            ob_hook.main(["antigravity", "pre"])
+        self.assertEqual(json.loads(out.getvalue())["decision"], "deny")
+
+    def test_ag_post_edit_sync(self):
+        (self.ob / "WebContent/web").mkdir(parents=True)
+        js = self.ob / "modules/com.acme.pos/web/com.acme.pos/js/popup.js"
+        js.parent.mkdir(parents=True, exist_ok=True)
+        js.write_text("x")
+        code, out, _ = self.run_hook("post", self.ag("post-write_file", Path=js), agent="antigravity")
+        self.assertEqual((code, json.loads(out)), (0, {}))
+        self.assertTrue((self.ob / "WebContent/web/com.acme.pos/js/popup.js").is_file())
+
+    def test_ag_post_others_empty_object(self):
+        for n in ("post-run_command", "post-read_file", "post-invoke_subagent"):
+            self.assertEqual(self.run_hook("post", self.ag(n), agent="antigravity")[:2], (0, "{}\n"))
+
+    def test_ag_session_inject(self):
+        (self.kit / "run").mkdir(exist_ok=True)
+        (self.kit / "run/hook-errors.log").write_text("x\n")
+        _, out, _ = self.run_hook("session", self.ag("session-SessionStart"), agent="antigravity")
+        msg = json.loads(out)["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("hook-errors.log", msg)
+        (self.kit / "run/hook-errors.log").unlink()
+        _, out, _ = self.run_hook("session", self.ag("session-SessionStart"), agent="antigravity")
+        self.assertIsInstance(json.loads(out), dict)
 
 
 if __name__ == "__main__":

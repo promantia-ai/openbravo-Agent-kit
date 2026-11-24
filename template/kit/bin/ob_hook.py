@@ -40,7 +40,8 @@ PROMPT_CMDS = _DB_ANT + [["python3", f"{KIT}/bin/ob_deploy.py"] + c for c in _DB
 UNSAFE_CHARS = ("`", "$", "<(", ">(", "<", ">", "\n")
 ANT_UNSAFE = ("-f", "-file", "-buildfile", "-lib", "-propertyfile")
 REGISTRY = "~/.config/openbravo-kit/instances.json"  # JSON list of instance roots (install.py registers them)
-HOOK_FILES = {"claude": ".claude/settings.local.json", "codex": ".codex/hooks.json"}  # hashed into the stamp: hooks not seen since a config change
+HOOK_FILES = {"claude": ".claude/settings.local.json", "codex": ".codex/hooks.json",
+              "antigravity": ".agents/hooks.json"}  # hashed into the stamp: hooks not seen since a config change
 ECLIPSE_META = re.compile(r"(^|/)(\.project|\.classpath)$|(^|/)\.settings(/|$)")
 
 
@@ -333,9 +334,59 @@ def codex_render(v: Verdict, ev: Event) -> tuple[str, int]:
     return "", 0
 
 
+AG_EDIT = ("write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content")
+AG_NOOP = ("read_file", "invoke_subagent", "send_message", "manage_task")
+AG_TERMINAL = " If you really want this, run it yourself in your terminal."
+
+
+def antigravity_parse(data: dict, event: str) -> Event:
+    call = data.get("toolCall") or {}
+    tool, args = call.get("name") or "", call.get("args") or {}
+    cwd, post, paths, command = data.get("cwd") or os.getcwd(), event == "post", [], ""
+    if event == "session":
+        kind = "session"
+    elif tool in AG_EDIT:
+        kind = "post_edit" if post else "edit"
+        paths = [absolute(p, cwd) for p in (args.get("Path"), args.get("TargetFile")) if p]
+    elif tool == "run_command":
+        kind, command = ("post_shell" if post else "shell"), args.get("CommandLine") or ""
+    elif post:
+        kind = "post_noop"
+    elif tool in AG_NOOP:
+        kind = "noop"
+    else:
+        kind = "unknown"
+        if not post:
+            paths, command = arg_paths(args, cwd), str(args.get("CommandLine") or args.get("command") or "")
+    project = find_project(cwd, paths)
+    for w in data.get("workspacePaths") or []:
+        project = project or find_project(w, paths)
+    return Event(kind, tool, paths, command, cwd, project)
+
+
+def antigravity_render(v: Verdict, ev: Event) -> tuple[str, int]:
+    """A reply of {} to PreToolUse denies the call, so every pre event gets an explicit decision."""
+    if ev.kind == "session":
+        text = v.context
+        return json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": text}}]} if text else {}), 0
+    if ev.kind.startswith("post"):
+        return "{}", 0  # PostToolUse takes no context, so the sync message is dropped
+    if v.decision == "approve":
+        return json.dumps({"decision": "allow"}), 0
+    if v.decision in ("deny", "ask"):
+        reason = v.reason.replace(" If you really want this, run it yourself with `! <command>`.", "")
+        if v.decision == "deny":
+            if "run it yourself in your terminal" not in reason:
+                reason = reason.rstrip(".") + "." + AG_TERMINAL
+            return json.dumps({"decision": "deny", "reason": reason}), 0
+        return json.dumps({"decision": "force_ask", "reason": reason}), 0
+    return json.dumps({"decision": "ask"}), 0
+
+
 ADAPTERS: dict[str, tuple[Callable[[dict, str], Event], Callable[[Verdict, Event], tuple[str, int]]]] = {
     "claude": (claude_parse, claude_render),
     "codex": (codex_parse, codex_render),
+    "antigravity": (antigravity_parse, antigravity_render),
 }
 
 
