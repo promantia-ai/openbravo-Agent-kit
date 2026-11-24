@@ -1,6 +1,6 @@
 ---
 name: ob-start
-description: First-session onboarding after the Openbravo starter pack is installed - checks what is already done and walks the developer through the rest in order (map and confirm repos, module roles, environment doctor, first build and server start, project context interview saved to docs/ob/architecture.md), then hands over to /ob-customize. Use right after install.py, when someone new joins an Openbravo project, when asked "how do I start", "set this project up", "onboard me", or to resume an unfinished setup.
+description: First-session onboarding after the Openbravo starter pack is installed - applies a colleague's setup profile when one is given or waiting, checks what is already done and walks the developer through the rest in order (map and confirm repos, module roles, environment doctor, first build and server start, project context interview saved to docs/ob/architecture.md), then hands over to /ob-customize. Use right after install.py, when someone new joins an Openbravo project, when asked "how do I start", "set this project up", "onboard me", or to resume an unfinished setup.
 ---
 
 # Start working on an Openbravo project
@@ -21,8 +21,25 @@ Check each item and show the list as done / to do. Start at the first "to do"; s
 | 5 | Builds and runs | `python3 .openbravo-kit/bin/ob_deploy.py tomcat status` shows `running` and `live_webapp_exists` true, and the user has logged in once |
 | 6 | Project context recorded | every heading under "## Project context" in `docs/ob/architecture.md` has content or "n/a" |
 
+Before item 1: a **setup profile** is waiting when the user gave one (`/ob-start <file>`, in Codex `$ob-start <file>`) or
+`python3 .openbravo-kit/bin/ob_status.py` lists "apply the setup profile". Then do "Setup profile" below first.
+
 Missing config.json: the kit is not installed here. Print the install command from the kit's README
 (`python3 <kit>/install.py <instance root> --custom-prefix ... --catalina-home ... --java-home ...`) and stop.
+
+## Setup profile (only when one is given or waiting)
+A colleague exported how their instance is set up; applying it gives this instance the same repos, module links, setup
+properties and notes. Tell the user that in one line, then:
+1. Ask where their repo clones live (offer the folder holding the repos already linked, else `~/git`) and whether they
+   have the DB dump (its path, or later).
+2. Dry run: `python3 .openbravo-kit/bin/ob_setup.py profile apply [<file>] --repos-dir <dir> [--dump <file>]`. Read it out
+   briefly: version differences, repos found / missing, links it would create, properties it would change, notes it would fill.
+3. With the user's OK, run it again with `--apply`. Lines marked `[you]` (`git clone`, `git checkout`, the rescan that
+   makes a repo custom) are the user's: show them and wait. After clones, run `profile apply --apply` again until it
+   prints "Profile applied".
+4. Continue with item 1. Repo roles and module roles mostly come from the profile now: confirm only what is still open.
+   In item 6, show the answers the profile filled and ask only the empty headings. The database and build steps the
+   apply printed are item 5.
 
 ## 1-3. Map the installation
 Follow the ob-map skill (`/ob-map`, in Codex `$ob-map`) (scan, confirm repo roles with the user, write module roles). Then show the user the business
@@ -76,5 +93,7 @@ Write answers as short bullets under each heading. Unknown → `?` plus who migh
 ## 7. Hand over
 When items 4 and 5 are done (the user confirmed the login), run `python3 .openbravo-kit/bin/ob_status.py --done`.
 Until then, and while any other item is open, every session starts with a reminder to run the ob-start skill (`/ob-start`, in Codex `$ob-start`).
+When this instance builds and runs, add one line to the report: teammates can get the same setup with
+"share my setup" (the ob-setup skill exports a profile and the message to send them).
 Report: the six items with their state, open problems, and anything that needs someone else (access, a DB dump,
 an answer). End with the next move: "Give me a ticket or requirement and I'll start with the ob-customize skill (`/ob-customize`, in Codex `$ob-customize`)."

@@ -8,6 +8,7 @@ Only file checks (no Java, Tomcat or DB), so it stays fast.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -28,9 +29,29 @@ def section(text, heading):
     return out
 
 
+PROFILE = "ob-profile.json"
+
+
+def profile_hash(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:16]
+
+
+def profiles(kit):
+    """Setup profiles present here: .openbravo-kit/ first (where install --profile puts it), then the instance root."""
+    return [p for p in (kit / PROFILE, kit.parent / PROFILE) if p.is_file()]
+
+
+def pending_profile(kit, cfg):
+    """The first setup profile not applied here yet (export marks its own file as applied)."""
+    return next((p for p in profiles(kit) if profile_hash(p) != cfg.get("profile_applied")), None)
+
+
 def open_steps(kit, arch):
     cfg = json.loads((kit / "config.json").read_text())
     todo = []
+    prof = pending_profile(kit, cfg)
+    if prof:
+        todo.append(f"apply the setup profile {prof.relative_to(kit.parent)}")
     pending = [p for p, r in (cfg.get("repos") or {}).items() if not r.get("confirmed")]
     if pending:
         todo.append(f"confirm the role of {len(pending)} repo(s) (read-only until then)")

@@ -19,6 +19,7 @@ import ob_agents  # noqa: E402
 import ob_deploy  # noqa: E402
 import ob_hook  # noqa: E402
 import ob_setup  # noqa: E402
+import ob_status  # noqa: E402
 
 
 def quiet(fn, *args):
@@ -436,6 +437,38 @@ class SetupTest(unittest.TestCase):
         rc, again = quiet(ob_setup.cmd_profile_apply, cfg, args)  # rerun: nothing new to do
         self.assertNotIn("Project context:", again)
         self.assertEqual(arch, (tgt / "docs/ob/architecture.md").read_text())
+
+    def test_profile_export_prints_the_handover_and_is_not_pending_at_its_source(self):
+        quiet(ob_setup.cmd_profile_export, self.cfg, Namespace(out=None))  # default: .openbravo-kit/ob-profile.json
+        self.assertTrue((self.out / "ob-profile.json").is_file())
+        self.assertFalse(any("setup profile" in t for t in ob_status.open_steps(self.out, self.ob / "docs/ob/architecture.md")))
+        _, out = quiet(ob_setup.cmd_profile_export, self.cfg, Namespace(out=None))
+        self.assertIn("my myctx instance", out)
+        self.assertIn("install.py <your instance> --profile <path to>/ob-profile.json", out)
+        self.assertIn("type /ob-start", out)
+
+    def test_profile_waits_in_the_reminder_until_applied(self):
+        prof = self.export_profile()
+        tgt, clones, cfg = self.target()
+        shutil.copy(prof, tgt / ".openbravo-kit/ob-profile.json")
+        steps = lambda: ob_status.open_steps(tgt / ".openbravo-kit", tgt / "docs/ob/architecture.md")  # noqa: E731
+        self.assertIn("apply the setup profile .openbravo-kit/ob-profile.json", steps())
+        args = Namespace(file=None, repos_dir=[str(clones)], dump=None, apply=True)  # found without naming it
+        _, out = quiet(ob_setup.cmd_profile_apply, cfg, args)
+        self.assertIn("Profile not finished: 1 repo(s) missing", out)  # repo B not cloned yet
+        self.assertIn("apply the setup profile .openbravo-kit/ob-profile.json", steps())
+        shutil.copytree(self.repo_b, clones / "posterminal")
+        _, out = quiet(ob_setup.cmd_profile_apply, ob_deploy.load_cfg(), args)
+        self.assertIn("Profile applied", out)
+        self.assertTrue((tgt / "modules/org.openbravo.retail.posterminal").is_symlink())
+        self.assertFalse(any("setup profile" in t for t in steps()))
+
+    def test_profile_apply_without_a_profile(self):
+        self.export_profile()  # elsewhere (self.t), not in the target instance
+        tgt, clones, cfg = self.target()
+        rc, out = quiet(ob_setup.cmd_profile_apply, cfg, Namespace(file=None, repos_dir=[], dump=None, apply=False))
+        self.assertEqual(rc, 2)
+        self.assertIn("No setup profile given", out)
 
     def test_profile_apply_ignores_keys_it_does_not_own(self):
         prof = self.export_profile()

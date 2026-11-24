@@ -9,7 +9,7 @@
   ob_setup.py export [--out FILE]           write the current modules/ links to a list file (reusable with link --list)
   ob_setup.py profile export [--out FILE]   write this setup (repos by remote URL + branch, module links, repo roles, setup
                                             properties, notes) to one JSON file; no passwords, hosts or local paths
-  ob_setup.py profile apply FILE [--repos-dir DIR]... [--dump FILE] [--apply]
+  ob_setup.py profile apply [FILE] [--repos-dir DIR]... [--dump FILE] [--apply]
                                             reproduce that setup here: find the repos under DIR by remote URL, link the
                                             modules, set the properties, fill empty notes; prints clone/checkout, rescan,
                                             DB and build steps. Dry run by default; never overwrites
@@ -594,17 +594,34 @@ def cmd_profile_export(cfg, a):
         "notes": {"module_roles": roles.read_text() if roles.is_file() else "",
                   "project_context": context_sections(arch.read_text()) if arch.is_file() else {}},
     }
-    out = Path(a.out) if a.out else ob_deploy.HERE / "ob-profile.json"
+    out = Path(a.out) if a.out else ob_deploy.HERE / ob_status.PROFILE
     out.write_text(json.dumps(profile, indent=2) + "\n")
+    mark_profile_applied(out)  # this instance is the profile's source: never remind it to apply its own setup
     print(f"Wrote {out}: {len(repos)} repo(s), {len(links)} linked module(s). No passwords, hosts or local paths.")
     for r in repos.values():
         if not r["url"]:
             print(f"  {r['folder']}: no 'origin' remote; the other machine can match it by folder name only")
     if local:
         print(f"  {len(local)} module(s) are real folders, not in any repo; they must be copied by hand: {', '.join(local)}")
-    print("Give it to the other developer with the DB dump; they run: "
-          "python3 .openbravo-kit/bin/ob_setup.py profile apply <file> --repos-dir <where their repos are> [--dump <file>]")
+    name = profile["properties"].get("context.name") or Path(ob).name
+    access = [r["url"] for r in repos.values() if r["url"]]
+    print("\nSend this to the colleague, with the profile file and the DB dump:\n")
+    print("\n".join("    " + l for l in [
+        f"To get the same Openbravo setup as my {name} instance"
+        + (f" (Openbravo {profile['platform']['openbravo']}):" if profile["platform"]["openbravo"] else ":"),
+        "1. Get access to: " + (", ".join(access) if access else "the project's repos"),
+        "2. Get the kit: git clone https://github.com/rajit-promantia/openbravo-claude-starter.git ~/tools/openbravo-claude-starter",
+        "3. Have the Openbravo instance folder of the same release, then install the kit with the profile:",
+        f"   python3 ~/tools/openbravo-claude-starter/install.py <your instance> --profile <path to>/{out.name}",
+        "4. Open the agent in the instance and type /ob-start (Codex: $ob-start). It applies the profile, then walks",
+        "   you through the clones, DB restore, first build and login."]))
     return 0
+
+
+def mark_profile_applied(path):
+    cfg = ob_deploy.load_cfg()  # fresh: other steps may have saved config.json meanwhile
+    cfg["profile_applied"] = ob_status.profile_hash(path)
+    ob_deploy.save_cfg(cfg)
 
 
 def find_repos(dirs, depth=3):
@@ -634,6 +651,12 @@ def find_repos(dirs, depth=3):
 
 def cmd_profile_apply(cfg, a):
     ob = cfg["openbravo_root"]
+    found = ob_status.profiles(ob_deploy.HERE)
+    if not a.file and not found:
+        print(f"No setup profile given, and none in .openbravo-kit/ or the instance root ({ob_status.PROFILE}).")
+        return 2
+    a.file = a.file or str(ob_status.pending_profile(ob_deploy.HERE, cfg) or found[0])
+    print(f"Setup profile: {a.file}")
     try:
         prof = json.loads(Path(a.file).read_text())
     except (OSError, ValueError) as e:
@@ -652,7 +675,7 @@ def cmd_profile_apply(cfg, a):
 
     print("Repos:")
     by_key, by_folder = find_repos([*a.repos_dir, *(cfg.get("repos") or {})])
-    local, steps = {}, []
+    local, steps, missing = {}, [], []
     for r in prof.get("repos") or []:
         hits = by_folder.get(r["folder"]) or []
         path = by_key.get(r["id"]) or (hits[0] if len(hits) == 1 else None)  # folder name: a repo with no remote
@@ -662,6 +685,7 @@ def cmd_profile_apply(cfg, a):
                          f"{shlex.quote(r['url'])} {shlex.quote(str(dest))}" if r.get("url")
                          else f"[you] get a copy of the repo '{r['folder']}' (it has no remote on the source machine)")
             print(f"  missing  {r['id']}")
+            missing.append(r["id"])
             continue
         local[r["id"]] = path
         branch = git_out(path, "symbolic-ref", "--short", "-q", "HEAD")
@@ -727,6 +751,11 @@ def cmd_profile_apply(cfg, a):
                  + "   # rescan" + (" with the profile's repo roles (making a repo custom needs your terminal)" if roles else ""))
     if prof.get("server_mode") in ("standalone", "eclipse") and prof["server_mode"] != cfg.get("server_mode"):
         steps.append(f"python3 .openbravo-kit/bin/ob_deploy.py mode {prof['server_mode']}")
+    if a.apply and not missing:
+        mark_profile_applied(a.file)
+        print("Profile applied: the session reminder no longer lists it.")
+    elif a.apply:
+        print(f"Profile not finished: {len(missing)} repo(s) missing. Clone them, then run profile apply again.")
     print()
     print_steps(steps)
     print("\nThen the database and first build:")
@@ -883,7 +912,7 @@ def main(argv=None):
     p.add_argument("--out")
     p = sub.add_parser("profile")
     p.add_argument("action", choices=("export", "apply"))
-    p.add_argument("file", nargs="?", help="apply: the profile file")
+    p.add_argument("file", nargs="?", help="apply: the profile file (default: the one in .openbravo-kit/ or the instance root)")
     p.add_argument("--out", help="export: where to write (default .openbravo-kit/ob-profile.json)")
     p.add_argument("--repos-dir", action="append", default=[], help="apply: folder holding your clones (repeatable)")
     p.add_argument("--dump", help="apply: DB dump for the printed restore steps")
@@ -903,8 +932,6 @@ def main(argv=None):
         print("No openbravo_root in .openbravo-kit/config.json; run install.py or ob_scan.py --openbravo <dir> first (adding an Openbravo root, custom root or other folder needs the developer at a real terminal: show the line and let them run it).")
         return 2
     if a.cmd == "profile":
-        if a.action == "apply" and not a.file:
-            ap.error("profile apply needs the profile file")
         return (cmd_profile_export if a.action == "export" else cmd_profile_apply)(cfg, a)
     return {"check": cmd_check, "link": cmd_link, "export": cmd_export, "properties": cmd_properties,
             "templates": cmd_templates, "pgpass": cmd_pgpass, "commands": cmd_commands}[a.cmd](cfg, a)

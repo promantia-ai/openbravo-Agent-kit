@@ -1,6 +1,6 @@
 ---
 name: ob-setup
-description: Check or set up a local Openbravo instance - doctor for JDK/ant/Tomcat/DB/Openbravo.properties problems, link modules from git repos into modules/, save or restore the module link list, fix properties, and print the DB restore and first-build steps. Use when setting up a new instance, when a build or Tomcat start fails for environment reasons, or when asked to link modules or "what's wrong with my setup".
+description: Check or set up a local Openbravo instance - doctor for JDK/ant/Tomcat/DB/Openbravo.properties problems, link modules from git repos into modules/, save or restore the module link list, fix properties, print the DB restore and first-build steps, and share this setup with a colleague as a setup profile. Use when setting up a new instance, when a build or Tomcat start fails for environment reasons, or when asked to link modules, "what's wrong with my setup" or "share my setup".
 ---
 
 # Check and set up the instance
@@ -28,11 +28,12 @@ show what a step will do, run it only after the user agrees, then re-check.
    - Then `link ... --apply`, rescan (`ob_scan.py`), and confirm new repo roles with the ob-map skill (`/ob-map`, in Codex `$ob-map`).
    - `ob_setup.py export` saves the current links to `.openbravo-kit/module-links.txt`; `link --list <file> --apply`
      recreates them on another machine or instance.
-   - **Same setup as a teammate's machine**: on theirs, `ob_setup.py profile export` writes `.openbravo-kit/ob-profile.json`
-     (repos by remote URL and branch, module links, repo roles, setup properties, notes; no passwords, hosts or local paths).
-     Here: `ob_setup.py profile apply <file> --repos-dir <folder with the clones> [--dump <file>]` (dry run), read it out,
-     then add `--apply`: it links modules, sets the properties and fills only empty notes. The printed `git clone` /
-     `git checkout` and role-widening rescan lines are `[you]` lines; after cloning, run `profile apply` again.
+   - **Share my setup** (a colleague wants the same setup): `ob_setup.py profile export` writes
+     `.openbravo-kit/ob-profile.json` (repos by remote URL and branch, module links, repo roles, setup properties, notes;
+     no passwords, hosts or local paths) and prints a message to send with it. Show the user that message and the file
+     path; the DB dump goes separately. Mention anything it lists as not carried (real-folder modules, repos with no remote).
+   - **Applying a colleague's profile** is the ob-start skill's "Setup profile" step (`/ob-start`, in Codex `$ob-start`);
+     use that flow.
 3. **Config, database and first build**: `ob_setup.py commands [--dump <file>]` prints the steps in order. Without
    `config/Openbravo.properties` it prints only the setup part (non-interactive `ant setup` when the release supports
    it, else `ob_setup.py templates --apply`, then the properties line); after those, run `commands` again for the

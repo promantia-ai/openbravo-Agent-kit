@@ -3,7 +3,7 @@
 
   python3 install.py <instance root> [--agent claude|codex|antigravity ...] [--yes] [--allow-unguarded]
                      [--custom-prefix PREFIX ...] [--catalina-home DIR] [--java-home DIR]
-                     [--server-mode standalone|eclipse] [--custom PATH ...] [--openbravo PATH]
+                     [--server-mode standalone|eclipse] [--profile FILE] [--custom PATH ...] [--openbravo PATH]
 
 --agent: the agents this instance is set up for (repeat for several). Agents newly listed are added; recorded agents not
 listed are removed after a confirmation listing what goes (--yes skips it). No --agent keeps the recorded set; a first
@@ -13,6 +13,9 @@ install asks in a terminal (claude without one). --allow-unguarded installs an a
 --server-mode: who runs Tomcat. standalone = the agent builds, starts and restarts it (no Eclipse needed); eclipse =
 Eclipse's server runs it and the agent never starts/stops it. Asked interactively when not given; change later with
 `ob_deploy.py mode`.
+
+--profile: a setup profile from a colleague's instance (`ob_setup.py profile export`). Copied to .openbravo-kit/ob-profile.json;
+its custom prefixes and server mode are used unless given here. /ob-start then applies the rest (repos, links, properties, notes).
 
 One install = one instance: install into the Openbravo root (folder with src-core/ and build.xml) and start the agent
 there. Repos that modules/ links into are found automatically. --custom/--openbravo keep the v1 layout working.
@@ -223,6 +226,7 @@ def main():
     ap.add_argument("--java-home", help="JDK for ant/Tomcat (else $JAVA_HOME)")
     ap.add_argument("--server-mode", choices=["standalone", "eclipse"],
                     help="who runs Tomcat (asked when omitted in a terminal; default standalone)")
+    ap.add_argument("--profile", help="setup profile from a colleague's instance; /ob-start applies it")
     ap.add_argument("--agent", action="append", choices=AGENTS, help="agent to set up (repeatable; see above)")
     ap.add_argument("--yes", action="store_true", help="remove unlisted agents without asking")
     ap.add_argument("--allow-unguarded", action="store_true",
@@ -231,6 +235,17 @@ def main():
     ws = Path(a.workspace).resolve()
     if not ws.is_dir():
         sys.exit(f"Not a directory: {ws}")
+    profile = None
+    if a.profile:  # checked before anything is written
+        try:
+            profile = json.loads(Path(a.profile).read_text())
+        except (OSError, ValueError) as e:
+            sys.exit(f"Cannot read the setup profile {a.profile}: {e}")
+        if not isinstance(profile, dict) or profile.get("kit_profile") != 1:
+            sys.exit(f"{a.profile} is not a setup profile (made by `ob_setup.py profile export`); nothing was changed.")
+        a.custom_prefix = a.custom_prefix or [p for p in profile.get("custom_prefixes") or [] if isinstance(p, str)]
+        if not a.server_mode and profile.get("server_mode") in ("standalone", "eclipse"):
+            a.server_mode = profile["server_mode"]
     if re.search(r"[\"'`\\$]", str(ws)):  # the agents' hook commands are shell strings (ob_agents.hook_command)
         sys.exit(f"The instance path {ws} has a character the agents' hook commands cannot carry (' \" ` \\ $). "
                  "Rename or move the folder and rerun; nothing was changed.")
@@ -259,6 +274,8 @@ def main():
                 out = dest / src.relative_to(base)
                 out.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, out)
+    if profile and Path(a.profile).resolve() != (kit / "ob-profile.json").resolve():
+        shutil.copyfile(a.profile, kit / "ob-profile.json")
     roles = kit / "module-roles.md"
     if not roles.exists():
         roles.write_text("# Custom module roles\n\nFilled in by /ob-map. Edit freely; the scanner never overwrites this file.\n")
@@ -318,8 +335,8 @@ def main():
     cfg_file.write_text(json.dumps(cfg, indent=2))
     ob_agents.register_instance(ws)
     print(f"\nInstalled into {kit} for {', '.join(agents)}.\nNext: start the agent in {ws} and run /ob-start ($ob-start in"
-          " Codex): it maps the modules, checks the environment, gets the first build running and records the project"
-          " context, resuming where it left off.\nThe edit guard is active; OB_ALLOW_CORE_EDIT=1 before starting the agent"
+          " Codex): " + ("it applies the setup profile (repos, module links, properties, notes), then" if profile else "it maps the modules,")
+          + " checks the environment, gets the first build running and records the project context, resuming where it left off.\nThe edit guard is active; OB_ALLOW_CORE_EDIT=1 before starting the agent"
           " unblocks edits on core (shell writes and destructive commands still stop).")
     print("Restart any running agent session in this instance.")
     if failed:

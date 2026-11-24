@@ -249,6 +249,19 @@ class InstallTest(unittest.TestCase):
         r = subprocess.run(["sh", "-c", cmd], input=json.dumps(payload), env=env, capture_output=True, text=True)
         return r.returncode, r.stdout, r.stderr
 
+    def test_install_with_a_setup_profile(self):
+        prof = self.t / "ob-profile.json"
+        prof.write_text("not json")
+        self.assertIn("Cannot read the setup profile", self.install("--profile", str(prof), rc=1))
+        self.assertFalse((self.ob / ".openbravo-kit").exists())  # refused before anything was written
+        prof.write_text(json.dumps({"kit_profile": 1, "custom_prefixes": ["com.acme"], "server_mode": "eclipse"}))
+        out = self.install("--profile", str(prof))
+        self.assertEqual(self.cfg()["server_mode"], "eclipse")
+        self.assertEqual((self.ob / ".openbravo-kit/ob-profile.json").read_text(), prof.read_text())
+        self.assertIn("it applies the setup profile", out)
+        session = self.run_hook("session", {"cwd": str(self.ob), "hook_event_name": "SessionStart"})[1]
+        self.assertIn("apply the setup profile .openbravo-kit/ob-profile.json", json.loads(session)["systemMessage"])
+
     def test_session_start_reminder(self):
         self.install()
         kit = self.ob / ".openbravo-kit"

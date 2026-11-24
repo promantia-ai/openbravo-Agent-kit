@@ -50,6 +50,7 @@ already installed. See [Supported agents](#supported-agents).
 | `--allow-unguarded` | install an agent even when its safety hooks cannot be written. See [Supported agents](#supported-agents). |
 | `--catalina-home` / `--catalina-base` | the Tomcat this instance runs on. Optional: `/ob-start` asks if missing. |
 | `--java-home` | the JDK for ant and Tomcat. Optional: the doctor lists the JDKs it finds and diagnoses build-log JDK errors. |
+| `--profile` | a setup profile from a colleague's instance (see [8](#8-same-setup-on-a-colleagues-machine-setup-profile)): its custom prefixes and server mode are used unless given, and `/ob-start` applies the rest. |
 | `--server-mode` | who runs Tomcat: `standalone` (the agent builds, starts and restarts it; no Eclipse needed) or `eclipse` (Eclipse's server runs it; the agent never starts/stops it). Asked during install when omitted; change later with `ob_deploy.py mode`. |
 
 Everything is **local to you**: shared state goes to `.openbravo-kit/`, notes to `docs/ob/`, each agent's skills, rules and
@@ -93,41 +94,51 @@ branches in several repos; upgrading Openbravo or a vendor module; installing a 
 `module-roles.md` and your notes survive every rescan.
 
 ### 8. Same setup on a colleague's machine (setup profile)
-Once one instance is set up, export how it is set up and let a colleague reproduce it on theirs.
+Once one instance is set up, a colleague can get the same setup on theirs without redoing your discovery work.
 
 ```mermaid
 flowchart LR
-  A[Your instance] -->|profile export| P[ob-profile.json]
+  A[Your instance] -->|/ob-setup share my setup| P[ob-profile.json]
   D[(DB dump)] -.->|shared separately| B
-  P -->|profile apply --repos-dir| B[Colleague's instance]
-  B --> S[clone / checkout · rescan · restore · build]
+  P -->|install.py --profile| B[Colleague's instance]
+  B -->|/ob-start| S[clone / checkout · links · properties · notes · restore · build]
 ```
 
-On the set-up machine:
-```bash
-python3 .openbravo-kit/bin/ob_setup.py profile export        # writes .openbravo-kit/ob-profile.json
+**You (the set-up machine):** in the agent, ask `/ob-setup share my setup` (`$ob-setup` in Codex). `/ob-start` suggests it
+once your instance builds and runs. It writes `.openbravo-kit/ob-profile.json` and prints a message to send with it:
 ```
-The profile holds the Openbravo / JDK / Tomcat versions, server mode, custom prefixes, each repo by its `origin` URL with
-branch, commit and confirmed role, which module comes from which folder of which repo, the setup keys of
+To get the same Openbravo setup as my <context> instance (Openbravo <version>):
+1. Get access to: <repo URLs>
+2. Get the kit: git clone https://github.com/rajit-promantia/openbravo-claude-starter.git ~/tools/openbravo-claude-starter
+3. Have the Openbravo instance folder of the same release, then install the kit with the profile:
+   python3 ~/tools/openbravo-claude-starter/install.py <your instance> --profile <path to>/ob-profile.json
+4. Open the agent in the instance and type /ob-start (Codex: $ob-start). ...
+```
+Send the profile, that message and the DB dump (the dump is never inside the profile).
+
+**The colleague:** follows the message. Installing the kit is the only command they type by hand. `--profile` copies the
+profile into `.openbravo-kit/` and takes your custom prefixes and server mode, so no other flags are needed. From then on:
+- every agent session starts with a reminder that a setup profile is waiting, until it is applied;
+- `/ob-start` finds the profile by itself (or `/ob-start <file>` for one kept elsewhere), asks where their clones are,
+  shows a dry run (version differences, repos found and missing, links, properties, notes), and applies it after they agree;
+- what only they can do is shown for them to run: `git clone` for a missing repo, `git checkout` for a repo on another
+  branch, the rescan that makes a repo custom; `/ob-start` applies again after the clones;
+- then it carries on as usual: doctor, DB restore, first build, login, and a project context interview where only the
+  headings the profile left empty are asked.
+
+**What the profile holds:** Openbravo / JDK / Tomcat versions, server mode, custom prefixes, each repo by its `origin` URL
+with branch, commit and confirmed role, which module comes from which folder of which repo, the setup keys of
 `Openbravo.properties` (`context.name`, `deploy.mode`, `bbdd.rdbms`, `bbdd.driver`, `bbdd.sid`, `bbdd.user`,
 `bbdd.sessionConfig`), `module-roles.md` and the "Project context" notes. **No passwords, hosts or local paths.**
-
-The colleague needs the same Openbravo release's instance folder with the kit installed (step 3), access to the repos,
-and the DB dump (shared separately). Then, in their instance:
-```bash
-python3 .openbravo-kit/bin/ob_setup.py profile apply ob-profile.json --repos-dir ~/git [--dump retail.dmp]
-```
-- Dry run first: compares versions, finds their clones under `--repos-dir` by remote URL (any folder name, https or ssh),
-  and lists what it would link, set and fill. Add `--apply` to do it; rerunning is safe.
-- `--apply` links the modules, sets those properties (backup first) and fills only empty note headings. Nothing they
-  wrote is overwritten; their password stays theirs.
-- Printed for them to run: `git clone` for a missing repo (then apply again), `git checkout` for a repo on another branch,
-  the rescan with the profile's repo roles (making a repo custom needs their terminal), then the DB restore, first build
-  and Tomcat start.
+- Nothing the colleague wrote is overwritten: notes are filled only where empty, properties are backed up first, and their
+  password stays theirs.
 - Not carried: modules that are real folders in `modules/` (listed to copy by hand), machine fixes such as log paths,
   debug ports or Eclipse files, and the database itself.
-- A profile from someone else is checked: unknown property keys and values with line breaks are ignored. Notes are
-  copied as written, so keep secrets out of them.
+- A profile from someone else is checked: unknown property keys and values with line breaks are ignored. Notes are copied
+  as written, so keep secrets out of them.
+
+Underneath, the skills run `ob_setup.py profile export` and `ob_setup.py profile apply [FILE] --repos-dir DIR [--dump FILE]
+[--apply]` (dry run without `--apply`); both work from any shell too.
 
 ## Supported agents
 
@@ -327,7 +338,7 @@ The full guide is installed with the kit as `.openbravo-kit/eclipse-guide.md`
 
 | Skill | Does |
 |---|---|
-| `/ob-start` | first session / onboarding: runs the steps below in order, records project context, resumable |
+| `/ob-start` | first session / onboarding: applies a waiting setup profile, runs the steps below in order, records project context, resumable |
 | `/ob-map` | scan, confirm repo roles, write module roles, summary of risks and environment |
 | `/ob-customize` | requirement → plan.md (with core/vendor example) → implement in a custom module → `/ob-deploy` → review → implementation.md |
 | `/ob-deploy` | what changed since the last deploy and the cheapest step to show it (copy+reload, smartbuild, DB update, restart) |
