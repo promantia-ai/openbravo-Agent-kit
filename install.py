@@ -23,6 +23,7 @@ your settings, module-roles.md and docs/ob/ notes are merged, never replaced. An
 """
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -282,7 +283,7 @@ def main():
     for flag in ("catalina_home", "catalina_base", "java_home"):
         if getattr(a, flag):
             cmd += ["--" + flag.replace("_", "-"), str(Path(getattr(a, flag)).resolve())]
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, env=dict(os.environ, OB_KIT_INSTALLER="1"))  # see ob_scan.INSTALLER_ENV
     cfg_file = kit / "config.json"
     cfg = json.loads(cfg_file.read_text())
     import ob_instance  # noqa: E402

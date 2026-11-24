@@ -1,5 +1,6 @@
 """Instance setup: link planning/applying, export round trip, properties edits, JDK diagnosis, printed commands."""
 import io
+import json
 import os
 import subprocess
 import sys
@@ -13,7 +14,9 @@ import test_instance  # noqa: E402
 from test_pack import module  # noqa: E402
 
 sys.path.insert(0, str(test_instance.BIN))
+import ob_agents  # noqa: E402
 import ob_deploy  # noqa: E402
+import ob_hook  # noqa: E402
 import ob_setup  # noqa: E402
 
 
@@ -29,6 +32,7 @@ class SetupTest(unittest.TestCase):
 
     def setUp(self):
         self.setUp_instance()
+        self.out = self.ob / ".openbravo-kit"  # the kit inside the instance, as install.py lays it out
         self.scan("--confirm-suggested")
         ob_deploy.HERE = self.out
         self.cfg = ob_deploy.load_cfg()
@@ -251,6 +255,77 @@ class SetupTest(unittest.TestCase):
         self.assertIn("server_mode: standalone (inferred)", out)
         self.assertIn("server_mode not set", out)
         self.assertIn("Eclipse's server is running this webapp", out)
+
+    def doctor(self, *agents):
+        self.cfg["agents"] = list(agents)
+        return quiet(ob_setup.cmd_check, self.cfg, Namespace())[1]
+
+    def install(self, *agents):
+        for a in agents:
+            ok, msgs = ob_agents.install_agent(a, self.ob, self.cfg)
+            self.assertTrue(ok, msgs)
+
+    def fire(self, agent, *events):
+        """What ob_hook records when the agent's hooks run."""
+        for ev in events:
+            ob_hook.stamp(ob_hook.Event("session", "" if ev == "session" else "Bash", [], "", str(self.ob), self.ob),
+                          agent, ev)
+
+    def test_doctor_missing_hook_entry(self):
+        self.install("claude", "codex")
+        self.fire("claude", "pre", "session")
+        self.fire("codex", "pre", "session")
+        out = self.doctor("claude", "codex")
+        self.assertNotIn("missing", out)
+        f = self.ob / ".codex/hooks.json"
+        hooks = json.loads(f.read_text())
+        del hooks["hooks"]["PreToolUse"]
+        f.write_text(json.dumps(hooks))
+        out = self.doctor("claude", "codex")
+        self.assertIn("codex: the kit's hook entries are missing from .codex/hooks.json (pre)", out)
+        self.assertNotIn("claude: the kit's hook entries", out)
+        (self.ob / ".claude/settings.local.json").unlink()
+        self.assertIn("claude: the kit's hook entries are missing from .claude/settings.local.json (pre, post, session)",
+                      self.doctor("claude"))
+
+    def test_doctor_reports_hook_errors(self):
+        self.assertNotIn("hook-errors.log", self.doctor("claude"))
+        for i in range(1, 5):
+            ob_hook.log(self.ob, f"codex pre Bash: problem {i}")
+        out = self.doctor("codex")
+        self.assertIn("hook-errors.log", out)
+        self.assertNotIn("problem 1", out)
+        for i in (2, 3, 4):
+            self.assertIn(f"codex pre Bash: problem {i}", out)
+
+    def test_doctor_stale_stamp_after_config_change(self):
+        self.install("codex")
+        stale = "hooks have not fired for codex since the hook config changed"
+        self.assertIn(stale, self.doctor("codex"))  # never ran
+        self.assertIn("/hooks", self.doctor("codex"))
+        self.fire("codex", "session")
+        self.assertIn(stale, self.doctor("codex"))  # session ran, no tool call seen yet
+        self.fire("codex", "pre")
+        self.assertNotIn(stale, self.doctor("codex"))
+        f = self.ob / ".codex/hooks.json"
+        f.write_text(f.read_text() + "\n")  # config changed after the last stamp: Codex wants a new /hooks approval
+        self.assertIn(stale, self.doctor("codex"))
+
+    def test_doctor_antigravity_paths(self):
+        self.cfg["tomcat"] = {"catalina_base": str(self.t / "tomcat")}
+        self.install("antigravity")
+        out = self.doctor("antigravity")
+        self.assertIn(f"write_file({self.repo_a})", out)
+        self.assertIn(f"write_file({self.t / 'tomcat'})", out)
+        self.assertNotIn(f"write_file({self.repo_b})", out)  # vendor stays read-only
+        self.assertIn("cannot read Antigravity's permission settings", out)
+        self.assertIn("restart agy", out)
+
+    def test_doctor_core_changes_since_session_start(self):
+        ob_hook.save_baseline(self.ob, ob_hook.core_status(self.ob))
+        self.assertNotIn("core files changed", self.doctor("claude"))
+        (self.ob / "src-core/Hack.java").write_text("x")
+        self.assertIn("src-core/Hack.java", self.doctor("claude"))
 
     def test_properties_never_print_passwords(self):
         rc, out = quiet(ob_setup.cmd_properties, self.cfg, Namespace(set=["bbdd.password=s3cret"], apply=False))

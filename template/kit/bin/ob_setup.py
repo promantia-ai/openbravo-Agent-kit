@@ -19,6 +19,7 @@ Anything that replaces or deletes (repointing a link, dropping a DB, update.data
 Claude to run through Bash, where the safety hook asks the user.
 """
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -29,7 +30,10 @@ from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import guard_bash  # noqa: E402
+import ob_agents  # noqa: E402
 import ob_deploy  # noqa: E402
+import ob_hook  # noqa: E402
 import ob_instance  # noqa: E402
 
 MARKER = Path("src-db/database/sourcedata/AD_MODULE.xml")
@@ -46,6 +50,12 @@ BUILD_SIGNATURES = [
      "missing, not linked, or on another branch; compare the custom repo branches above and check "
      "\"does not declare as dependencies\" in module-map.md"),
 ]
+
+
+# what makes an agent load (or re-approve) its hook config
+HOOK_FIX = {"claude": "restart claude in this instance",
+            "codex": "trust this project in Codex, then run /hooks and approve the kit's hooks",
+            "antigravity": "restart agy, or reopen the folder in Antigravity"}
 
 
 # ------------------------------------------------------------------ helpers
@@ -258,6 +268,8 @@ def cmd_check(cfg, a):
     if scripts:
         ok.append(f"Team link script(s) found: {', '.join(scripts)}")
 
+    agent_checks(cfg, ok, probs)
+
     print("OK")
     for x in ok:
         print("  - " + x)
@@ -265,6 +277,39 @@ def cmd_check(cfg, a):
     for x in probs:
         print("  - " + x)
     return 1 if probs else 0
+
+
+def agent_checks(cfg, ok, probs):
+    """Per installed agent: the kit's hook entries are there and have fired since the hook config last changed."""
+    kit = Path(ob_deploy.HERE)
+    ws = kit.parent.resolve()
+    for agent in cfg.get("agents") or []:
+        rel = ob_hook.HOOK_FILES[agent]
+        missing = ob_agents.missing_hooks(agent, ws)
+        if missing:
+            probs.append(f"{agent}: the kit's hook entries are missing from {rel} ({', '.join(missing)}), so its guards "
+                         "are off. Rerun install.py from your terminal.")
+        stamp = guard_bash.load_json(kit / f"run/hook-stamp-{agent}.json", {})
+        hook = ws / rel
+        cur = hashlib.sha256(hook.read_bytes()).hexdigest() if hook.is_file() else ""
+        if (stamp.get("config_hash") != cur or not any(k.startswith("pre:") for k in stamp)
+                or not any(k.startswith("session:") for k in stamp)):
+            probs.append(f"hooks have not fired for {agent} since the hook config changed (no session start and tool "
+                         f"call seen): {HOOK_FIX[agent]}, then start a session and run one command.")
+        elif not missing:
+            ok.append(f"{agent}: hooks in place and firing")
+        if agent == "antigravity":
+            ok.append("antigravity: the doctor cannot read Antigravity's permission settings; check these entries are in "
+                      "the app settings (plus localhost network access):\n    "
+                      + "\n    ".join(ob_agents.antigravity_entries(ws, cfg)))
+    errors = kit / "run/hook-errors.log"
+    lines = errors.read_text(errors="replace").splitlines() if errors.is_file() else []
+    if lines:
+        probs.append(f"{kit.name}/run/hook-errors.log has {len(lines)} line(s); the last ones:\n      "
+                     + "\n      ".join(lines[-3:]))
+    changes = ob_hook.core_changes(ws)  # since the last session start
+    if changes:
+        probs.append(ob_hook.core_note(changes))
 
 
 # ------------------------------------------------------------------ link

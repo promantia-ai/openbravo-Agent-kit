@@ -9,16 +9,19 @@ import argparse
 import json
 import os
 import re
+import shlex
 import sys
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ob_agents  # noqa: E402
 import ob_index  # noqa: E402
 import ob_instance  # noqa: E402
 
 MARKER = Path("src-db/database/sourcedata/AD_MODULE.xml")
+INSTALLER_ENV = "OB_KIT_INSTALLER"  # set by install.py only: it may set the roots without a terminal of its own
 # Openbravo root folders that belong to the platform itself (never edit; extend instead).
 CORE_DIRS = ["src", "src-core", "src-db", "src-wad", "src-trl", "src-util", "src-test",
              "src-jmh", "web", "WebContent", "lib", "referencedata", "build.xml"]
@@ -527,6 +530,13 @@ def render_points(mods):
     return "\n".join(out) + "\n"
 
 
+def human_only(argv, why):
+    """Stop before anything is written, with the exact command for the developer to run in their terminal."""
+    cmd = shlex.join(["python3", str(Path(__file__).resolve()), *(sys.argv[1:] if argv is None else argv)])
+    sys.exit(f"{why}, so it needs the developer at a terminal; nothing was changed. Ask the user to run this "
+             f"themselves:\n  {cmd}")
+
+
 def main(argv=None):
     here = Path(__file__).resolve().parent.parent  # .openbravo-kit
     ap = argparse.ArgumentParser(description=__doc__)
@@ -545,6 +555,11 @@ def main(argv=None):
     a = ap.parse_args(argv)
     cfg_file = Path(a.out) / "config.json"
     cfg = json.loads(cfg_file.read_text()) if cfg_file.is_file() else {}
+    real = lambda paths: sorted(os.path.realpath(p) for p in paths if p)  # noqa: E731
+    moved = ((a.openbravo and real([a.openbravo]) != real([cfg.get("openbravo_root")]))
+             or (a.custom and real(a.custom) != real(cfg.get("custom_roots") or [])))
+    if moved and not sys.stdin.isatty() and os.environ.get(INSTALLER_ENV) != "1":
+        human_only(argv, "Changing the Openbravo root or the custom roots decides what the guard protects")
     cfg["custom_roots"] = a.custom or cfg.get("custom_roots", [])
     cfg["openbravo_root"] = a.openbravo or cfg.get("openbravo_root")
     cfg["custom_prefixes"] = a.custom_prefix or cfg.get("custom_prefixes", [])
@@ -562,7 +577,11 @@ def main(argv=None):
             if e.get("real"):
                 meta = (rows(Path(e["real"]) / MARKER, "AD_MODULE") or [{}])[0]
                 pkg_of[e["path"]] = meta.get("JAVAPACKAGE") or e["name"]
-        cfg["repos"] = ob_instance.update_repos(cfg.get("repos"), entries, pkg_of, a.repo_role, a.confirm_suggested)
+        try:
+            cfg["repos"] = ob_instance.update_repos(cfg.get("repos"), entries, pkg_of, a.repo_role, a.confirm_suggested)
+        except ob_instance.NeedsTerminal as e:
+            human_only(argv, f"--repo-role {' '.join(e.args[0])} lets the agent edit code the scanner did not "
+                             "suggest as custom")
         cfg["instance"] = ob_instance.instance_settings(ob)
         if not a.no_runtime:
             cli = {k: getattr(a, k) for k in ("catalina_home", "catalina_base", "java_home") if getattr(a, k)}
@@ -591,6 +610,12 @@ def main(argv=None):
     if arch:
         write_architecture(arch, render_architecture(mods, cfg))
     cfg_file.write_text(json.dumps(cfg, indent=2))
+    if ws and (ws / ob_agents.MANIFEST).is_file():  # the installed agents' role-dependent entries follow the new roles
+        try:
+            for msg in ob_agents.refresh(ws, cfg):
+                print(msg)
+        except PermissionError:  # Codex's sandbox keeps .codex/ read-only to the agent
+            print("rerun install.py from your terminal to update Codex's writable folders")
     n = defaultdict(int)
     for m in mods:
         n[m["status"]] += 1

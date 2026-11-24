@@ -6,8 +6,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "template/kit/bin"
@@ -36,6 +37,16 @@ CUSTOM_JS = ("(function () {\nenyo.kind({name: 'ACME.UI.Popup', kind: 'OB.UI.Mod
              "OB.OBPOSPointOfSale.UI.LeftToolbarImpl.prototype.menuEntries.push({kind: 'ACME.UI.Menu'});\n"
              "OB.UI.WindowView.registerPopup('OB.OBPOSPointOfSale.UI.PointOfSale', {kind: 'ACME.UI.Popup', name: 'acme'});\n"
              "OB.UTIL.HookManager.registerHook('OBPOS_PreOrderSave', function (a, c) { OB.UTIL.HookManager.callbackExecutor(a, c); });\n}());")
+
+
+class Stdin(io.StringIO):
+    """sys.stdin stand-in: a developer's terminal (tty=True) or an agent's shell."""
+    def __init__(self, tty):
+        super().__init__()
+        self.tty = tty
+
+    def isatty(self):
+        return self.tty
 
 
 def git_init(d):
@@ -83,11 +94,29 @@ class InstanceTest(unittest.TestCase):
         self.ob, self.repo_a, self.repo_b = ob, repo_a, repo_b
         self.out = t / "out"
 
-    def scan(self, *extra):
-        with redirect_stdout(io.StringIO()) as buf:
+    def scan(self, *extra, tty=False, installer=True):
+        """installer: run as install.py does (it may set the Openbravo root); tty: from the developer's terminal."""
+        env = {ob_scan.INSTALLER_ENV: "1"} if installer else {}
+        with redirect_stdout(io.StringIO()) as buf, mock.patch("sys.stdin", Stdin(tty)), \
+                mock.patch.dict(os.environ, env):
+            if not installer:
+                os.environ.pop(ob_scan.INSTALLER_ENV, None)
             ob_scan.main(["--openbravo", str(self.ob), "--custom-prefix", "com.acme", "--out", str(self.out),
                           "--no-runtime", *extra])
         return buf.getvalue()
+
+    def refused(self, *extra):
+        """Run as an agent would (no terminal); expect a refusal that changes nothing. Returns the message."""
+        files = lambda: {f.name: f.read_bytes() for f in self.out.glob("*") if f.is_file()}  # noqa: E731
+        before = files()
+        with redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as e:
+            self.scan(*extra, installer=False)
+        self.assertNotIn(e.exception.code, (0, None))
+        self.assertEqual(files(), before)
+        return str(e.exception.code) + err.getvalue()
+
+    def role(self, repo):
+        return json.loads((self.out / "config.json").read_text())["repos"][str(repo)]
 
     def guard_paths(self):
         return {g["path"] for g in json.loads((self.out / "guard.json").read_text())}
@@ -118,13 +147,81 @@ class InstanceTest(unittest.TestCase):
         self.assertIn(str((self.ob / "modules/org.other.vendor").resolve()), g)
         self.assertNotIn(str((self.ob / "modules/com.acme.local").resolve()), g)
         # a later explicit role wins and survives rescans
-        self.scan("--repo-role", f"{self.repo_b}=custom")
+        self.scan("--repo-role", f"{self.repo_b}=custom", tty=True)
         self.scan()
         self.assertNotIn(str(self.repo_b), self.guard_paths())
         mmap = (self.out / "module-map.md").read_text()
         self.assertIn("not in any git repo", mmap)
         self.assertIn("com.acme.local", mmap)
         self.assertIn("Broken links in modules/: broken.mod", mmap)
+
+    def test_role_demotion_needs_tty(self):
+        # vendor -> custom widens what the agent may edit: an agent's shell gets the command to show, nothing changes
+        self.scan("--confirm-suggested")
+        msg = self.refused("--repo-role", f"{self.repo_b}=custom")
+        self.assertIn(f"--repo-role {self.repo_b}=custom", msg)
+        self.assertIn("ob_scan.py", msg)
+        self.assertEqual(self.role(self.repo_b)["role"], "vendor")
+        self.scan("--repo-role", f"{self.repo_b}=custom", tty=True)
+        self.assertEqual(self.role(self.repo_b)["role"], "custom")
+        self.scan("--repo-role", f"{self.repo_b}=vendor")  # back to read-only: no terminal needed
+        self.assertEqual(self.role(self.repo_b)["role"], "vendor")
+
+    def test_confirm_custom_against_vendor_suggestion_needs_tty(self):
+        self.scan()
+        self.refused("--repo-role", f"{self.repo_b}=custom")
+        self.assertFalse(self.role(self.repo_b)["confirmed"])
+        self.refused("--repo-role", f"{self.t}=custom")  # a folder no module links into
+        self.refused("--repo-role", f"{self.ob}=custom")  # the instance (core) itself
+
+    def test_confirm_custom_as_suggested_ok(self):
+        self.scan()
+        self.scan("--repo-role", f"{self.repo_a}=custom", installer=False)
+        self.assertEqual(self.role(self.repo_a), dict(self.role(self.repo_a), role="custom", confirmed=True))
+        self.scan("--confirm-suggested", installer=False)  # accepts the suggestions, vendor stays vendor
+        self.assertEqual(self.role(self.repo_b)["role"], "vendor")
+
+    def test_changing_the_instance_root_needs_tty(self):
+        self.refused()  # first scan, as an agent: it would set the Openbravo root
+        self.assertFalse((self.out / "config.json").exists())
+        self.scan()  # install.py
+        self.scan(installer=False)  # same root as config.json: fine
+        other = self.t / "other"
+        (other / "src-core").mkdir(parents=True)
+        (other / "build.xml").write_text("<project/>")
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as e, mock.patch("sys.stdin", Stdin(False)):
+            ob_scan.main(["--openbravo", str(other), "--out", str(self.out), "--no-runtime"])
+        self.assertIn(f"--openbravo {other}", str(e.exception.code))
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit), mock.patch("sys.stdin", Stdin(False)):
+            ob_scan.main(["--custom", str(self.repo_a), "--out", str(self.out), "--no-runtime"])
+        self.assertEqual(json.loads((self.out / "config.json").read_text())["openbravo_root"], str(self.ob))
+        with redirect_stdout(io.StringIO()), mock.patch("sys.stdin", Stdin(True)):
+            ob_scan.main(["--openbravo", str(other), "--out", str(self.out), "--no-runtime"])
+        self.assertEqual(json.loads((self.out / "config.json").read_text())["openbravo_root"], str(other))
+        import ob_hook  # an agent setting install.py's variable itself is not pre-approved: it gets asked
+        self.assertTrue(ob_hook.is_preapproved(f"python3 .openbravo-kit/bin/ob_scan.py --openbravo {other}"))
+        self.assertFalse(ob_hook.is_preapproved(
+            f"{ob_scan.INSTALLER_ENV}=1 python3 .openbravo-kit/bin/ob_scan.py --openbravo {other}"))
+
+    def test_role_change_refreshes_codex_roots(self):
+        import ob_agents
+        self.out = self.ob / ".openbravo-kit"
+        self.scan("--confirm-suggested")
+        cfg = json.loads((self.out / "config.json").read_text())
+        ok, _ = ob_agents.install_agent("codex", self.ob, cfg)
+        self.assertTrue(ok)
+        toml = self.ob / ".codex/config.toml"
+        self.assertIn(json.dumps(str(self.repo_a)), toml.read_text())
+        self.assertNotIn(json.dumps(str(self.repo_b)), toml.read_text())
+        self.scan("--repo-role", f"{self.repo_b}=custom", tty=True)
+        self.assertIn(json.dumps(str(self.repo_b)), toml.read_text())
+        toml.chmod(0o444)  # Codex's sandbox: .codex/ is read-only to the agent
+        self.addCleanup(toml.chmod, 0o644)
+        if os.access(toml, os.W_OK):
+            self.skipTest("running as root: read-only files are writable")
+        out = self.scan("--repo-role", f"{self.repo_b}=vendor")
+        self.assertIn("rerun install.py from your terminal to update Codex's writable folders", out)
+        self.assertEqual(self.role(self.repo_b)["role"], "vendor")
 
     def test_indexes(self):
         self.scan("--confirm-suggested")

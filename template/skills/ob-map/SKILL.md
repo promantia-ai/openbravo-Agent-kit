@@ -14,6 +14,9 @@ description: Scan this Openbravo installation and explain it - which repos and m
    (custom = ours, editable; vendor = not ours, read-only). Until confirmed, a repo is read-only.
    Then run either `python3 .openbravo-kit/bin/ob_scan.py --confirm-suggested` (all suggestions accepted) or
    `--repo-role <repo path>=custom|vendor` once per repo the user changed (then `--confirm-suggested` for the rest, if they said so).
+   Setting the Openbravo root or custom roots, or making a repo custom that the scanner did not suggest as custom, needs
+   the developer: the scanner then changes nothing and prints the command. Show it and ask the user to run it in their
+   own terminal; never work around it.
 3. Read `.openbravo-kit/module-map.md` and skim the headers of `java-index.md`, `ui-index.md` and `extension-points.md`.
    Check `config.json`: `instance.source_path_ok` (false = `source.path` in Openbravo.properties points elsewhere; ant
    uses it), `tomcat` (which Tomcat/JDK, live webapp, running or not) and `in_development`.

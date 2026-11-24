@@ -20,7 +20,7 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ob_instance  # noqa: E402
-from ob_hook import ALLOW_CMDS, KIT, PROMPT_CMDS  # noqa: E402
+from ob_hook import ALLOW_CMDS, HOOK_FILES, KIT, PROMPT_CMDS  # noqa: E402
 
 AGENTS = ("claude", "codex", "antigravity")
 SRC = Path(__file__).resolve().parents[2]  # template/: install.py runs this from the source checkout
@@ -469,9 +469,32 @@ def install_agent(name, ws: Path, cfg: dict, allow_unguarded=False) -> tuple[boo
     _save(ws, man)
     git_exclude(ws, local_paths(name))
     if name in NEXT_STEPS:
-        entries = [f"  write_file({r})" for r in writable_roots(ws, cfg)] or ["  (none yet: rerun after /ob-map)"]
-        msgs.append(NEXT_STEPS[name].format(entries="\n".join(entries)))
+        msgs.append(NEXT_STEPS[name].format(entries="\n".join(antigravity_entries(ws, cfg))))
     return True, msgs
+
+
+def antigravity_entries(ws, cfg):
+    """The permission entries Antigravity's app settings need (the kit cannot write them)."""
+    return [f"  write_file({r})" for r in writable_roots(ws, cfg)] or ["  (none yet: rerun after /ob-map)"]
+
+
+def missing_hooks(name, ws: Path) -> list[str]:
+    """The kit hook events (pre/post/session) whose entry is not in the agent's hook file."""
+    ws = Path(ws).resolve()
+    try:
+        data = json.loads((ws / HOOK_FILES[name]).read_text())
+    except (OSError, ValueError):
+        data = {}
+    found, todo = set(), [data]
+    while todo:  # every "command" value, however the agent nests its groups
+        d = todo.pop()
+        if isinstance(d, dict):
+            found.add(d.get("command"))
+            todo += d.values()
+        elif isinstance(d, list):
+            todo += d
+    kit = {"claude": f"$CLAUDE_PROJECT_DIR/{KIT}"}.get(name, str(ws / KIT))
+    return [ev for ev in ("pre", "post", "session") if hook_command(name, ev, kit) not in found]
 
 
 def refresh(ws: Path, cfg: dict) -> list[str]:
@@ -479,23 +502,25 @@ def refresh(ws: Path, cfg: dict) -> list[str]:
     writable_roots. Run after the repo roles change."""
     ws = Path(ws).resolve()
     man, msgs = _load(ws), []
-    for agent, make in (("claude", claude_settings), ("codex", codex_config)):
-        sh = make(ws, cfg)
-        p = ws / sh.rel
-        if sh.rel not in man.get(agent, {}).get("entries", {}):
-            continue
-        if is_tracked(p):
-            msgs.append(f"{sh.rel} is tracked in git; not updated. Its kit entries should now read:\n{sh.hint}")
-            continue
-        try:
-            bad = _dry_run(sh, sh.add, _read(p), man[agent]["entries"][sh.rel])
-            if bad:
-                msgs.append(bad + "; not updated.")
-            else:
-                _write(ws, sh.rel, sh.add(_read(p), man[agent]["entries"][sh.rel]))
-        except Conflict as e:
-            msgs.append(f"{sh.rel} {e}; not updated.")
-    _save(ws, man)
+    try:
+        for agent, make in (("claude", claude_settings), ("codex", codex_config)):
+            sh = make(ws, cfg)
+            p = ws / sh.rel
+            if sh.rel not in man.get(agent, {}).get("entries", {}):
+                continue
+            if is_tracked(p):
+                msgs.append(f"{sh.rel} is tracked in git; not updated. Its kit entries should now read:\n{sh.hint}")
+                continue
+            try:
+                bad = _dry_run(sh, sh.add, _read(p), man[agent]["entries"][sh.rel])
+                if bad:
+                    msgs.append(bad + "; not updated.")
+                else:
+                    _write(ws, sh.rel, sh.add(_read(p), man[agent]["entries"][sh.rel]))
+            except Conflict as e:
+                msgs.append(f"{sh.rel} {e}; not updated.")
+    finally:  # what was written stays recorded, even when a later file is read-only (Codex's sandbox)
+        _save(ws, man)
     return msgs
 
 

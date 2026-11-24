@@ -71,18 +71,34 @@ def update_repos(cfg_repos, entries, pkg_of, set_roles=None, confirm_suggested=F
         r["suggested"] = suggest_role(pkgs)
     for repo in list(repos):
         repos[repo]["linked"] = repo in found
+    refused = []
     for spec in set_roles or []:
         path, _, role = spec.rpartition("=")
         if role not in ROLES:
             raise SystemExit(f"--repo-role expects PATH=custom|vendor, got {spec}")
         key = str(Path(path).expanduser().resolve())
+        if widens(repos.get(key), role) and not sys.stdin.isatty():
+            refused.append(spec)
         repos.setdefault(key, {"modules": [], "suggested": role, "linked": False})
         repos[key].update(role=role, confirmed=True)
     if confirm_suggested:
         for r in repos.values():
             if not r.get("confirmed"):
                 r.update(role=r.get("suggested", r.get("role")), confirmed=True)
+    if refused:
+        raise NeedsTerminal(refused)
     return repos
+
+
+class NeedsTerminal(Exception):
+    """--repo-role specs that only the developer may run, from a terminal."""
+
+
+def widens(repo_cfg, role):
+    """Making a repo custom lets the agent edit it (and adds it to Codex's sandbox): a decision for the developer, unless
+    it only confirms what the scanner suggested. Unknown folders (the instance itself included) never qualify."""
+    return role == "custom" and not (repo_cfg and (effective_role(repo_cfg) == "custom" or (
+        not repo_cfg.get("confirmed") and repo_cfg.get("suggested") == "custom")))
 
 
 def effective_role(repo_cfg):
