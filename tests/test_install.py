@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import unittest
@@ -55,15 +56,20 @@ class InstallTest(unittest.TestCase):
         self.install()  # rerun without the flag keeps the choice
         self.assertEqual(cfg()["server_mode"], "eclipse")
 
+    def run_hook(self, event, payload):
+        """Run the installed Claude hook command exactly as Claude would (through its sh wrapper)."""
+        s = json.loads((self.ob / ".claude/settings.local.json").read_text())
+        name = {"pre": "PreToolUse", "post": "PostToolUse", "session": "SessionStart"}[event]
+        cmd = next(h["command"] for e in s["hooks"][name] for h in e["hooks"] if "ob_hook.py" in h["command"])
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=str(self.ob), HOME=str(self.t / "home"))
+        r = subprocess.run(["sh", "-c", cmd], input=json.dumps(payload), env=env, capture_output=True, text=True)
+        return r.returncode, r.stdout, r.stderr
+
     def test_session_start_reminder(self):
         self.install()
-        s = json.loads((self.ob / ".claude/settings.local.json").read_text())
-        self.assertIn("ob_status.py", json.dumps(s["hooks"]["SessionStart"]))
         kit = self.ob / ".openbravo-kit"
-        env = dict(os.environ, CLAUDE_PROJECT_DIR=str(self.ob))
-        status = lambda *a: subprocess.run([sys.executable, str(kit / "bin/ob_status.py"), *a], env=env,
-                                           capture_output=True, text=True, stdin=subprocess.DEVNULL, check=True).stdout
-        msg = json.loads(status())["systemMessage"]
+        session = lambda: self.run_hook("session", {"cwd": str(self.ob), "hook_event_name": "SessionStart"})[1]
+        msg = json.loads(session())["hookSpecificOutput"]["additionalContext"]
         for part in ("repo(s)", "custom module(s)", "first build", "6 heading(s) empty"):
             self.assertIn(part, msg)
         subprocess.run([sys.executable, str(kit / "bin/ob_scan.py"), "--confirm-suggested", "--no-runtime"],
@@ -71,17 +77,49 @@ class InstallTest(unittest.TestCase):
         (kit / "module-roles.md").write_text("".join(f"- `{m}` — x.\n" for m in ("com.acme.pos", "com.acme.util", "com.acme.local")))
         arch = self.ob / "docs/ob/architecture.md"
         arch.write_text(re.sub(r"(### .+\n)", r"\1- n/a\n", arch.read_text()))
-        self.assertRegex(json.loads(status())["systemMessage"], r"finished: environment check, first build and login\. ")
+        self.assertRegex(json.loads(session())["hookSpecificOutput"]["additionalContext"],
+                         r"finished: environment check, first build and login\. ")
+        status = lambda *a, **kw: subprocess.run([sys.executable, str(kit / "bin/ob_status.py"), *a], capture_output=True,
+                                                 text=True, check=True, env=dict(os.environ, CLAUDE_PROJECT_DIR=str(self.ob)),
+                                                 **kw).stdout
         import pty
-        master, slave = pty.openpty()  # run by hand in a terminal: plain text, not hook JSON
-        out = subprocess.run([sys.executable, str(kit / "bin/ob_status.py")], env=env, stdin=slave,
-                             capture_output=True, text=True, check=True).stdout
+        master, slave = pty.openpty()  # run by hand in a terminal: the plain checklist
+        out = status(stdin=slave)
         os.close(master), os.close(slave)
         self.assertIn("Openbravo setup: still open\n  - environment check", out)
-        status("--done")
-        self.assertEqual(status(), "")  # all done: silent
+        status("--done", stdin=subprocess.DEVNULL)
+        self.assertEqual(session(), "")  # all done: silent
         (kit / "config.json").write_text("{broken")
-        self.assertEqual(status(), "")  # errors never break session start
+        self.assertEqual(session(), "")  # errors never break session start
+        self.assertTrue((kit / "run/hook-errors.log").read_text())  # ...but they are logged
+
+    def test_hook_wrapper(self):
+        self.install()
+        rc, _, err = self.run_hook("pre", {"tool_name": "Edit", "cwd": str(self.ob),
+                                           "tool_input": {"file_path": str(self.ob / "src-core/X.java")}})
+        self.assertEqual(rc, 2)
+        self.assertIn("src-core/X.java", err)
+        shutil.rmtree(self.ob / ".openbravo-kit/bin")  # a moved/broken kit never blocks every tool call
+        self.assertEqual(self.run_hook("pre", {"tool_name": "Edit", "tool_input": {"file_path": "x"}}), (0, "", ""))
+
+    def test_interim_hooks_replaced(self):
+        """Task 1 pointed the hooks at the old scripts inside .openbravo-kit; a rerun swaps them for ob_hook.py."""
+        (self.ob / ".claude").mkdir()
+        interim = [f'python3 "$CLAUDE_PROJECT_DIR/.openbravo-kit/bin/{sc}.py"' for _, _, sc in self.V2_CMDS]
+        hooks = {}
+        for (ev, m, _), cmd in zip(self.V2_CMDS, interim):
+            hooks.setdefault(ev, []).append({"matcher": m, "hooks": [{"type": "command", "command": cmd}]})
+        (self.ob / ".claude/settings.local.json").write_text(json.dumps({"hooks": hooks}))
+        self.install()
+        raw = (self.ob / ".claude/settings.local.json").read_text()
+        for cmd in interim:
+            self.assertNotIn(json.dumps(cmd)[1:-1], raw)
+        s = json.loads(raw)
+        self.assertEqual([[h["command"] for h in e["hooks"]] for e in s["hooks"]["PreToolUse"]],
+                         [[install.hook_command("pre")]])
+        self.assertEqual(install.hook_command("post"),
+                         """sh -c '[ -f "$CLAUDE_PROJECT_DIR/.openbravo-kit/bin/ob_hook.py" ] && exec python3 """
+                         """"$CLAUDE_PROJECT_DIR/.openbravo-kit/bin/ob_hook.py" claude post; exit 0'""")
 
     def test_v1_settings_entries_move_out(self):
         (self.ob / ".claude").mkdir()
@@ -140,7 +178,7 @@ class InstallTest(unittest.TestCase):
         self.assertFalse((self.ob / ".claude/openbravo").exists())
         raw = (self.ob / ".claude/settings.local.json").read_text()
         self.assertNotIn(".claude/openbravo", raw)
-        self.assertIn(".openbravo-kit/bin/guard_core.py", raw)
+        self.assertIn(".openbravo-kit/bin/ob_hook.py", raw)
         self.assertIn("echo hi", raw)
         self.assertIn("Bash(ls)", raw)
         md = (self.ob / "CLAUDE.local.md").read_text()

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""PostToolUse hook (Edit|Write|MultiEdit): when a file under <custom module>/web/<x>/** changes, copy it to
-WebContent/web/<x>/** and to the live webapp (the same mapping as ant build.web.folder.base), then tell Claude
+"""Post-edit web sync used by ob_hook.py: when a file under <custom module>/web/<x>/** changes, copy it to
+WebContent/web/<x>/** and to the live webapp (the same mapping as ant build.web.folder.base), then tell the agent
 whether a browser reload is enough or Tomcat must restart. Never builds, never restarts, never fails the edit."""
-import json
+from __future__ import annotations
+
 import os
 import sys
 from pathlib import Path
@@ -35,24 +36,3 @@ def handle(path, cfg):
             return None
     return None
 
-
-def main():
-    try:
-        data = json.load(sys.stdin)
-        ti = data.get("tool_input") or {}
-        path = ti.get("file_path")
-        cfg = ob_deploy.load_cfg()
-        if not path or not cfg.get("openbravo_root"):
-            return 0
-        if not os.path.isabs(path):
-            path = os.path.join(data.get("cwd") or os.getcwd(), path)
-        msg = handle(path, cfg)
-    except Exception as e:  # a sync problem must never break editing
-        msg = f"ob_sync skipped: {e.__class__.__name__}: {e}"
-    if msg:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": msg}}))
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

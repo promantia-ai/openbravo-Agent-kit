@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""SessionStart hook: tell the developer (and Claude) which /ob-start steps are still open. Silent when none are.
+"""Which /ob-start steps are still open. ob_hook.py puts reminder() into every session start; silent when none are.
 
-  ob_status.py          hook mode: prints hook JSON, or nothing when setup is complete (in a terminal: a plain checklist)
+  ob_status.py          the open steps as a plain checklist
   ob_status.py --done   /ob-start step 7: record that the doctor, first build and login were done
 
-Only file checks (no Java, Tomcat or DB), so it stays fast. Never fails the session: any error means silence.
+Only file checks (no Java, Tomcat or DB), so it stays fast.
 """
+from __future__ import annotations
+
 import json
 import os
 import re
@@ -54,6 +56,13 @@ def open_steps(kit, arch):
     return todo
 
 
+def reminder(project):
+    """One line for the agent's session context, or "" when setup is complete."""
+    todo = open_steps(Path(project) / ".openbravo-kit", Path(project) / "docs/ob/architecture.md")
+    return ("Openbravo setup not finished: " + "; ".join(todo) + ". Run /ob-start to continue. Mention this to the user "
+            "in your first reply and offer to run /ob-start.") if todo else ""
+
+
 def main(argv):
     project = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     kit = project / ".openbravo-kit"
@@ -64,19 +73,9 @@ def main(argv):
         f.write_text(json.dumps(cfg, indent=2))
         print("Setup marked done; sessions no longer show the /ob-start reminder unless something new is open.")
         return 0
-    try:
-        todo = open_steps(kit, project / "docs/ob/architecture.md")
-    except Exception:  # noqa: BLE001  a reminder must never break session start
-        return 0
-    if sys.stdin.isatty():  # run by hand: a plain checklist instead of hook JSON
-        print("\n".join(["Openbravo setup: still open"] + [f"  - {t}" for t in todo] + ["Run /ob-start to continue."])
-              if todo else "Openbravo setup: complete, nothing open.")
-        return 0
-    if todo:
-        msg = "Openbravo setup not finished: " + "; ".join(todo) + ". Run /ob-start to continue."
-        print(json.dumps({"systemMessage": msg, "hookSpecificOutput": {
-            "hookEventName": "SessionStart",
-            "additionalContext": msg + " Mention this to the user in your first reply and offer to run /ob-start."}}))
+    todo = open_steps(kit, project / "docs/ob/architecture.md")
+    print("\n".join(["Openbravo setup: still open"] + [f"  - {t}" for t in todo] + ["Run /ob-start to continue."])
+          if todo else "Openbravo setup: complete, nothing open.")
     return 0
 
 

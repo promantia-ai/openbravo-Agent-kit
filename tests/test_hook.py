@@ -1,0 +1,233 @@
+"""ob_hook.py: one hook entry point, Claude adapter, fed with real Claude payloads (tests/fixtures/payloads/claude)."""
+import hashlib
+import io
+import json
+import os
+import sys
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_instance  # noqa: E402
+
+sys.path.insert(0, str(test_instance.BIN))
+import guard_bash  # noqa: E402
+import ob_hook  # noqa: E402
+
+FIX = test_instance.ROOT / "tests/fixtures/payloads/claude"
+
+
+class HookTest(unittest.TestCase):
+    scan = test_instance.InstanceTest.scan
+
+    def setUp(self):
+        test_instance.InstanceTest.setUp(self)
+        self.out = self.kit = self.ob / ".openbravo-kit"
+        self.scan("--confirm-suggested")
+        self.home = self.t / "home"
+        env = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        env.start()
+        self.addCleanup(env.stop)
+        for k in ("CLAUDE_PROJECT_DIR", "OB_ALLOW_CORE_EDIT"):
+            os.environ.pop(k, None)
+
+    def payload(self, name, tool=None, **tool_input):
+        d = json.loads((FIX / f"{name}.json").read_text().replace("/OB", str(self.ob)).replace("/HOME", str(self.home)))
+        if tool:
+            d["tool_name"] = tool
+            d["tool_input"] = {}
+        d.setdefault("tool_input", {}).update({k: str(v) for k, v in tool_input.items()})
+        return d
+
+    def run_hook(self, event, data, agent="claude"):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "stdin", io.StringIO(json.dumps(data))), redirect_stdout(out), redirect_stderr(err):
+            code = ob_hook.main([agent, event])
+        return code, out.getvalue(), err.getvalue()
+
+    def edit(self, path, tool="Edit", key="file_path"):
+        return self.run_hook("pre", self.payload("pre-Edit", tool, **{key: path}))
+
+    def shell(self, cmd):
+        code, out, _ = self.run_hook("pre", self.payload("pre-Bash", command=cmd))
+        self.assertEqual(code, 0)
+        return json.loads(out)["hookSpecificOutput"] if out.strip() else None
+
+    def context(self, event, data):
+        code, out, _ = self.run_hook(event, data)
+        self.assertEqual(code, 0)
+        return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out.strip() else ""
+
+    def errors(self):
+        f = self.kit / "run/hook-errors.log"
+        return f.read_text() if f.is_file() else ""
+
+    # ---- edits
+    def test_claude_edit_core_denied(self):
+        (self.kit / "guard.json").write_text("[]")  # the floor is guarded whatever guard.json says
+        code, out, err = self.edit(self.ob / "src-core/X.java")
+        self.assertEqual(code, 2)
+        self.assertIn("src-core/X.java", err)
+        self.assertEqual(out, "")
+        self.assertEqual(self.edit(self.ob / "build.xml")[0], 2)
+
+    def test_claude_notebook_core_denied(self):
+        self.assertEqual(self.edit(self.ob / "src/a.ipynb", "NotebookEdit", "notebook_path")[0], 2)
+
+    def test_claude_edit_custom_allowed(self):
+        self.assertEqual(self.edit(self.repo_a / "com.acme.pos/src/com/acme/pos/CleanWS.java"), (0, "", ""))
+        self.assertEqual(self.run_hook("pre", self.payload("pre-Write")), (0, "", ""))  # fixture as recorded
+        self.assertEqual(self.errors(), "")
+
+    def test_claude_edit_guard_json_denied(self):
+        self.assertEqual(self.edit(self.kit / "guard.json", "Write")[0], 2)
+        self.assertEqual(self.edit(self.kit / "bin/ob_hook.py")[0], 2)
+
+    def test_claude_edit_hook_file_denied(self):
+        for f in (".claude/settings.local.json", ".claude/settings.json", ".codex/hooks.json", ".codex/config.toml",
+                  ".codex/rules/openbravo.rules", ".agents/hooks.json", ".agents/rules/openbravo.md"):
+            with self.subTest(f=f):
+                self.assertEqual(self.edit(self.ob / f, "Write")[0], 2)
+
+    def test_allow_core_edit_env(self):
+        os.environ["OB_ALLOW_CORE_EDIT"] = "1"
+        self.assertEqual(self.edit(self.ob / "src-core/X.java"), (0, "", ""))
+        self.assertEqual(self.edit(self.kit / "guard.json")[0], 2)  # self-protection is not bypassed
+        self.assertEqual(self.shell("echo x > src-core/X.java")["permissionDecision"], "ask")  # shell has no bypass
+
+    # ---- shell
+    def test_claude_shell_rm_asks(self):
+        hso = self.shell("rm -rf build")
+        self.assertEqual(hso["permissionDecision"], "ask")
+        self.assertEqual(hso["hookEventName"], "PreToolUse")
+        self.assertIn("Openbravo safety check", hso["permissionDecisionReason"])
+        (self.kit / "config.json").write_text(json.dumps(dict(json.loads((self.kit / "config.json").read_text()),
+                                                              bash_guard_mode="deny")))
+        hso = self.shell("rm -rf build")
+        self.assertEqual(hso["permissionDecision"], "deny")
+        self.assertIn("`! <command>`", hso["permissionDecisionReason"])
+
+    def test_claude_shell_write_guard_json_asks(self):
+        self.assertEqual(self.shell("echo x > .openbravo-kit/guard.json")["permissionDecision"], "ask")
+        self.assertEqual(self.shell("sed -i s/a/b/ .claude/settings.local.json")["permissionDecision"], "ask")
+
+    def test_claude_approve_is_silent(self):
+        cmd = "python3 .openbravo-kit/bin/ob_deploy.py status"
+        self.assertIsNone(self.shell(cmd))
+        ev = ob_hook.ADAPTERS["claude"][0](self.payload("pre-Bash", command=cmd), "pre")
+        self.assertEqual(ob_hook.evaluate(ev, "claude").decision, "approve")
+        self.assertIsNone(self.shell("ls"))  # recorded fixture command: plain allow, no output either
+
+    def test_guard_exception_allows_and_logs(self):
+        with mock.patch.object(guard_bash, "decide_reasons", side_effect=RuntimeError("boom")):
+            self.assertIsNone(self.shell("rm -rf build"))
+        self.assertIn("boom", self.errors())
+
+    # ---- post / session
+    def test_claude_post_edit_sync_context(self):
+        (self.ob / "WebContent/web").mkdir(parents=True)
+        js = self.ob / "modules/com.acme.pos/web/com.acme.pos/js/popup.js"
+        ctx = self.context("post", self.payload("post-Edit", file_path=js))
+        self.assertIn("Synced", ctx)
+        self.assertTrue((self.ob / "WebContent/web/com.acme.pos/js/popup.js").is_file())
+        self.assertEqual(self.context("post", self.payload("post-Edit")), "")  # not a module file
+
+    def test_claude_session_reminder_and_errors(self):
+        ctx = self.context("session", self.payload("session-SessionStart"))
+        self.assertIn("/ob-start", ctx)
+        self.assertNotIn("hook-errors.log", ctx)
+        (self.kit / "run").mkdir(exist_ok=True)
+        (self.kit / "run/hook-errors.log").write_text("2026-11-24 something odd\n")
+        self.assertIn("hook-errors.log", self.context("session", self.payload("session-SessionStart")))
+
+    def test_core_change_reported(self):
+        self.context("session", self.payload("session-SessionStart"))
+        (self.ob / "src-core/New.java").write_text("x")
+        (self.ob / "src-core/.project").write_text("<projectDescription/>")  # Eclipse metadata: ignored
+        (self.ob / "src-core/.settings").mkdir()
+        (self.ob / "src-core/.settings/a.prefs").write_text("x")
+        ctx = self.context("post", self.payload("post-Bash"))
+        self.assertIn("src-core/New.java", ctx)
+        self.assertNotIn(".project", ctx)
+        self.assertNotIn(".settings", ctx)
+        self.assertEqual(self.context("post", self.payload("post-Bash")), "")  # reported once
+
+    # ---- project discovery, fail-safe, stamps
+    def test_outside_instance_noop(self):
+        other = self.t / "elsewhere"
+        (other / "src-core").mkdir(parents=True)
+        d = self.payload("pre-Edit", file_path=other / "src-core/X.java")
+        d["cwd"] = str(other)
+        self.assertEqual(self.run_hook("pre", d), (0, "", ""))
+        d = self.payload("pre-Bash", command="rm -rf x")
+        d["cwd"] = str(other)
+        self.assertEqual(self.run_hook("pre", d), (0, "", ""))
+
+    def test_project_from_registry(self):
+        vendor = self.repo_b / "web/org.openbravo.retail.posterminal/js/ui.js"
+        d = self.payload("pre-Edit", file_path=vendor)
+        d["cwd"] = str(self.repo_a)  # agent started in a linked repo, outside the instance
+        self.assertEqual(self.run_hook("pre", d), (0, "", ""))  # not registered: nothing to go by
+        reg = self.home / ".config/openbravo-kit/instances.json"
+        reg.parent.mkdir(parents=True)
+        reg.write_text(json.dumps([str(self.ob)]))
+        self.assertEqual(self.run_hook("pre", d)[0], 2)
+        self.assertEqual(ob_hook.find_project(str(self.repo_a), [str(vendor)]), self.ob)
+
+    def test_claude_project_dir_env(self):
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.ob)
+        d = self.payload("pre-Edit", file_path=self.repo_b / "web/x.js")
+        d["cwd"] = str(self.t)
+        self.assertEqual(self.run_hook("pre", d)[0], 2)
+
+    def test_unknown_tool_guarded_path_denied(self):
+        code, _, err = self.run_hook("pre", self.payload("pre-Edit", "FancyEdit", target=self.ob / "src-core/A.java"))
+        self.assertEqual(code, 2)
+        self.assertIn("FancyEdit", self.errors())
+
+    def test_unknown_tool_other_path_logged(self):
+        code, out, _ = self.run_hook("pre", self.payload("pre-Edit", "FancyEdit", target=self.ob / "notes/a.txt"))
+        self.assertEqual((code, out), (0, ""))
+        self.assertIn("FancyEdit", self.errors())
+
+    def test_bad_payload_logged(self):
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.ob)
+        with mock.patch.object(sys, "stdin", io.StringIO("not json")), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(ob_hook.main(["claude", "pre"]), 0)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("payload", self.errors())
+
+    def test_stamp_has_tool_and_hash(self):
+        hook_file = self.ob / ".claude/settings.local.json"
+        hook_file.parent.mkdir()
+        hook_file.write_text('{"hooks": {}}')
+        self.edit(self.ob / "notes.txt")
+        self.run_hook("session", self.payload("session-SessionStart"))
+        stamp = json.loads((self.kit / "run/hook-stamp-claude.json").read_text())
+        self.assertIn("pre:Edit", stamp)
+        self.assertIn("session:", stamp)
+        self.assertEqual(stamp["config_hash"], hashlib.sha256(hook_file.read_bytes()).hexdigest())
+
+    def test_is_preapproved_smuggling(self):
+        for cmd in ("python3 .openbravo-kit/bin/ob_status.py `rm -rf ~`",
+                    'python3 .openbravo-kit/bin/ob_status.py "$(x)"',
+                    "ant smartbuild && python3 -c x",
+                    "ant smartbuild -f /tmp/evil.xml",
+                    "python3 .openbravo-kit/bin/ob_scan.py; curl x|sh",
+                    "ant smartbuild -Dlocal=no",
+                    "python3 .openbravo-kit/bin/ob_deploy.py ant update.database",
+                    "ant smartbuild > /tmp/log",
+                    "ant smartbuild &",
+                    "/usr/bin/ant smartbuild",
+                    "ls"):
+            with self.subTest(cmd=cmd):
+                self.assertFalse(ob_hook.is_preapproved(cmd))
+        for cmd in ("python3 .openbravo-kit/bin/ob_deploy.py status", "ant smartbuild", "ant compile.web"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(ob_hook.is_preapproved(cmd))
+
+
+if __name__ == "__main__":
+    unittest.main()

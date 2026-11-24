@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""PreToolUse hook on Bash: ask the user before destructive or core-writing shell commands.
+"""Shell command check used by ob_hook.py: which commands must stop for the user, and why.
 
-Asks (never silently runs) for: recursive/forced rm, find -delete, history-rewriting git commands,
-DB drops and unbounded DELETE/UPDATE, DB-changing ant targets, and shell writes into paths listed in
-.openbravo-kit/guard.json (core, vendor modules, deployed copies).
-Everything else is allowed. Unparseable commands are allowed (this hook must never block normal work).
-config.json "bash_guard_mode": "ask" (default) or "deny" (for sessions where "ask" does not prompt).
+Stops: recursive/forced rm, find -delete, history-rewriting git commands, git checkout/restore/reset/pull/stash pop
+over protected paths, DB drops and unbounded DELETE/UPDATE, psql fed from a file or pipe, interactive
+psql/bash/sh/python3 sessions, DB-changing ant targets, and shell writes (incl. apply_patch) into paths listed in
+.openbravo-kit/guard.json, the core floor and the kit's own files (guard_core.always_guarded).
+Everything else is allowed. Unparseable commands are allowed (the check must never block normal work).
 There is no environment bypass.
 """
+from __future__ import annotations
+
 import json
 import os
 import re
 import shlex
-import sys
 from pathlib import Path
+
+import guard_core
 
 SEPARATORS = {";", ";;", "&&", "||", "|", "|&", "&", "(", ")", "{", "}"}
 REDIRECTS = {">", ">>", "&>", "&>>", ">|"}
@@ -75,19 +78,6 @@ def tokenize(cmd):
         return cmd.replace(";", " ; ").split()
 
 
-def segments(tokens):
-    seg = []
-    for t in tokens:
-        if t in SEPARATORS:
-            if seg:
-                yield seg
-            seg = []
-        else:
-            seg.append(t)
-    if seg:
-        yield seg
-
-
 def strip_prefixes(seg):
     i = 0
     while i < len(seg):
@@ -137,6 +127,7 @@ class Checker:
         self.guarded = guarded  # list of {"path", "reason"}
         self.depth = depth
         self.reasons = []
+        self.piped = self.fed = self.heredoc = False  # stdin of the segment being checked
 
     # ---- helpers
     def resolve(self, p):
@@ -170,16 +161,25 @@ class Checker:
 
     # ---- main
     def check(self, cmd):
-        for seg in segments(tokenize(cmd)):
-            self.check_segment(seg, cmd)
+        seg, piped = [], False
+        for t in tokenize(cmd) + [";"]:
+            if t not in SEPARATORS:
+                seg.append(t)
+                continue
+            if seg:
+                self.piped = piped
+                self.check_segment(seg, cmd)
+            seg, piped = [], t in ("|", "|&")
         return self.reasons
 
     def check_segment(self, seg, raw):
+        self.fed, self.heredoc = self.piped or "<" in seg, "<<" in seg or "<<<" in seg
         words, redirects = redirect_targets(strip_prefixes(seg))
         self.writes_into(redirects, "Shell redirect writes")
         if not words:
             return
         name, args = os.path.basename(words[0]), words[1:]
+        self.name = name
         fn = getattr(self, "c_" + name.replace("-", "_").replace(".", "_"), None)
         if fn:
             fn(args, raw)
@@ -188,10 +188,17 @@ class Checker:
         if args and args[0] != "-":
             self.cwd = self.resolve(args[0])
 
+    def interactive(self, name, args, code_opts):
+        """No script and no inline code: an interactive session (or stdin) whose commands this check never sees."""
+        if any(re.match(rf"^-[a-zA-Z]*[{code_opts}]", a) for a in args) or [p for p in opts_and_args(args)[1] if p != "-"]:
+            return
+        self.reasons.append(f"{name} with no script or -c starts an interactive session (or reads stdin) the guard cannot check")
+
     def c_bash(self, args, raw):
-        if "-c" in args and args.index("-c") + 1 < len(args) and self.depth < 3:
-            sub = Checker(self.cwd, self.guarded, self.depth + 1)
-            self.reasons += sub.check(args[args.index("-c") + 1])
+        ci = next((i for i, a in enumerate(args) if re.match(r"^-[a-zA-Z]*c[a-zA-Z]*$", a)), None)
+        if ci is not None and ci + 1 < len(args) and self.depth < 3:
+            self.reasons += Checker(self.cwd, self.guarded, self.depth + 1).check(args[ci + 1])
+        self.interactive(self.name, args, "c")
     c_sh = c_zsh = c_bash
 
     def c_python3(self, args, raw):
@@ -201,7 +208,12 @@ class Checker:
                 if i + 1 < len(args) and args[i + 1] == "ant":
                     self.c_ant(args[i + 2:], raw)
                 return
+        if not self.heredoc:  # a heredoc script is visible in the command, like -c
+            self.interactive(self.name, args, "cm")
     c_python = c_python3
+
+    def c_apply_patch(self, args, raw):
+        self.writes_into(patch_paths(raw), "apply_patch edits")
 
     def c_eval(self, args, raw):
         if self.depth < 3:
@@ -228,8 +240,10 @@ class Checker:
             self.reasons.append("find deletes the files it matches")
 
     def c_git(self, args, raw):
-        i = 0
+        i, d = 0, "."
         while i < len(args) and args[i].startswith("-"):
+            if args[i] == "-C" and i + 1 < len(args):
+                d = args[i + 1]
             i += 2 if args[i] in ("-C", "-c", "--git-dir", "--work-tree") else 1
         if i >= len(args):
             return
@@ -257,6 +271,12 @@ class Checker:
             d = next((o.split("=", 1)[1] for o in opts if o.startswith("--directory=")), ".")
             if self.cwd_touches_guard(d):
                 why = "git apply changes files in a protected path (core/vendor); keep core changes as a .diff instead"
+        elif (sub == "pull" or (sub == "stash" and pos[:1] == ["pop"])) and self.cwd_touches_guard(d):
+            why = f"git {'stash pop' if sub == 'stash' else sub} changes files in a protected path (core/vendor)"
+        if not why and sub in ("checkout", "restore", "reset"):
+            hit = next((p for p in pos if self.guard_hit(os.path.join(d, p))), None)
+            if hit:
+                why = f"git {sub} overwrites files in a protected path ({hit})"
         if why:
             self.reasons.append(why)
 
@@ -270,6 +290,12 @@ class Checker:
             self.reasons.append("pg_restore --clean drops existing objects")
 
     def c_psql(self, args, raw):
+        if self.fed:
+            self.reasons.append("psql reads SQL from a file or pipe on stdin that the guard cannot check")
+            return
+        if not self.heredoc and not any(re.match(r"^-[cfl]", a) or a.startswith(("--command", "--file", "--list"))
+                                        for a in args):  # a heredoc body is in raw and checked below
+            self.reasons.append("psql with no -c or -f starts an interactive session the guard cannot check")
         texts = [raw]
         for i, a in enumerate(args):
             f = args[i + 1] if a in ("-f", "--file") and i + 1 < len(args) else (a[2:] if a.startswith("-f") and len(a) > 2 else None)
@@ -371,37 +397,13 @@ def load_json(p, default):
         return default
 
 
-def decide(command, cwd, project):
-    guard = load_json(Path(project) / ".openbravo-kit/guard.json", [])
-    cfg = load_json(Path(project) / ".openbravo-kit/config.json", {})
-    reasons = Checker(cwd, guard).check(command)
-    if not reasons:
-        return None
-    mode = "deny" if cfg.get("bash_guard_mode") == "deny" else "ask"
-    text = "Openbravo safety check: " + "; ".join(dict.fromkeys(reasons))
-    if mode == "deny":
-        text += ". If you really want this, run it yourself with `! <command>`."
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": mode,
-                                   "permissionDecisionReason": text}}
+def patch_paths(patch):
+    """Files an apply_patch body adds, updates, deletes or moves to."""
+    return re.findall(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$", patch, re.M)
 
 
-def main():
-    try:
-        data = json.load(sys.stdin)
-    except ValueError:
-        return 0
-    cmd = (data.get("tool_input") or {}).get("command")
-    if not cmd:
-        return 0
-    project = os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or "."
-    try:
-        out = decide(cmd, data.get("cwd") or project, project)
-    except Exception:  # never break the session on a guard bug
-        return 0
-    if out:
-        print(json.dumps(out))
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+def decide_reasons(command, cwd, project):
+    """Why `command` must stop for the user (empty: let it run)."""
+    kit, floor = guard_core.always_guarded(project)
+    guard = kit + floor + load_json(Path(project) / ".openbravo-kit/guard.json", [])
+    return list(dict.fromkeys(Checker(cwd, guard).check(command)))

@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""The one hook command every agent's config points at:  ob_hook.py <agent> pre|post|session  (payload on stdin).
+
+The agent's adapter turns its payload into an Event; evaluate() decides (edit guard, shell check, web sync, session
+reminder, core-change report); the adapter renders the Verdict in the agent's own format. Outside an Openbravo
+instance it does nothing. Every anomaly (unknown tool, unreadable payload, guard bug) is appended to
+.openbravo-kit/run/hook-errors.log, which the session reminder reports.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import traceback
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import guard_bash  # noqa: E402
+import guard_core  # noqa: E402
+import ob_deploy  # noqa: E402
+import ob_status  # noqa: E402
+import ob_sync  # noqa: E402
+
+KIT = ".openbravo-kit"
+# commands every agent may run without asking (Claude: permissions.allow, Codex: rules, Antigravity: hook allow)
+ALLOW_CMDS = [["python3", f"{KIT}/bin/ob_scan.py"], ["python3", f"{KIT}/bin/ob_deploy.py"],
+              ["python3", f"{KIT}/bin/ob_setup.py", "check"], ["python3", f"{KIT}/bin/ob_setup.py", "export"],
+              ["python3", f"{KIT}/bin/ob_eclipse.py", "check"], ["python3", f"{KIT}/bin/ob_status.py"],
+              ["ant", "smartbuild"], ["ant", "compile.development"], ["ant", "compile.web"]]
+_DB_ANT = [["ant", "update.database"], ["ant", "export.database"], ["ant", "smartbuild", "-Dlocal=no"]]
+# DB-changing commands an agent that can prompt (Codex rules) prompts for
+PROMPT_CMDS = _DB_ANT + [["python3", f"{KIT}/bin/ob_deploy.py"] + c for c in _DB_ANT]
+UNSAFE_CHARS = ("`", "$", "<(", ">(", "<", ">", "\n")
+ANT_UNSAFE = ("-f", "-file", "-buildfile", "-lib", "-propertyfile")
+REGISTRY = "~/.config/openbravo-kit/instances.json"  # JSON list of instance roots (install.py registers them)
+HOOK_FILES = {"claude": ".claude/settings.local.json"}  # hashed into the stamp: hooks not seen since a config change
+ECLIPSE_META = re.compile(r"(^|/)(\.project|\.classpath)$|(^|/)\.settings(/|$)")
+
+
+@dataclass
+class Event:
+    kind: str  # edit | shell | post_edit | post_shell | session | unknown
+    tool: str
+    paths: list[str]
+    command: str
+    cwd: str
+    project: Path | None
+
+
+@dataclass
+class Verdict:
+    decision: str  # allow | ask | deny | approve
+    reason: str = ""
+    context: str = ""
+
+
+def now():
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def log(project, msg):
+    run = Path(project) / KIT / "run"
+    run.mkdir(parents=True, exist_ok=True)
+    with open(run / "hook-errors.log", "a") as f:
+        f.write(f"{now()} {msg}\n")
+
+
+# ------------------------------------------------------------------ project, pre-approval, core changes
+def find_project(cwd: str, paths: list[str]) -> Path | None:
+    """Instance root: walk up from cwd, then from each path, then the registered instances (an agent started in a
+    repo that modules/ links into is still guarded)."""
+    for p in [cwd, *paths]:
+        real = Path(os.path.realpath(p)) if p else None
+        for d in ([real, *real.parents] if real else []):
+            if (d / KIT).is_dir():
+                return d
+    roots = guard_bash.load_json(os.path.expanduser(REGISTRY), [])
+    for root in roots if isinstance(roots, list) else []:
+        kit = Path(root) / KIT
+        if not kit.is_dir():
+            continue
+        cfg = guard_bash.load_json(kit / "config.json", {})
+        areas = [root, *(cfg.get("repos") or {}), *(cfg.get("custom_roots") or []),
+                 *(e["path"] for e in guard_bash.load_json(kit / "guard.json", []))]
+        areas = [{"path": os.path.realpath(a), "reason": "registered"} for a in areas]
+        if any(p and guard_core.match(p, areas) for p in [cwd, *paths]):
+            return Path(root)
+    return None
+
+
+def is_preapproved(cmd: str) -> bool:
+    """A single plain command starting with an ALLOW_CMDS entry: nothing that could smuggle a second command in."""
+    if not cmd or any(c in cmd for c in UNSAFE_CHARS):
+        return False
+    tokens = guard_bash.tokenize(cmd)
+    if any(set(t) <= set("();<>|&") for t in tokens) or not any(tokens[:len(a)] == a for a in ALLOW_CMDS):
+        return False
+    if "ant" in tokens and any(t in ANT_UNSAFE for t in tokens):
+        return False
+    return not guard_bash.Checker(os.getcwd(), []).check(cmd)  # allowed heads only write via ant targets
+
+
+def core_status(project):
+    """`git status --porcelain` of the core floor, without Eclipse metadata (Java language servers rewrite it)."""
+    try:
+        r = subprocess.run(["git", "-C", guard_core.ob_root(project), "status", "--porcelain", "--untracked-files=all",
+                            "--", *guard_core.FLOOR], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):  # no git, or a huge tree: no report rather than a slow session
+        return []
+    return [] if r.returncode else [l for l in r.stdout.splitlines() if l[3:] and not ECLIPSE_META.search(l[3:])]
+
+
+def baseline_file(project):
+    return Path(project) / KIT / "run/core-baseline.json"
+
+
+def core_changes(project: Path) -> list[str]:
+    """Core changes not in the list saved at session start (none before the first session)."""
+    f = baseline_file(project)
+    if not f.is_file():
+        return []
+    seen = set(guard_bash.load_json(f, []))
+    return [l for l in core_status(project) if l not in seen]
+
+
+def save_baseline(project, lines):
+    baseline_file(project).parent.mkdir(parents=True, exist_ok=True)
+    baseline_file(project).write_text(json.dumps(sorted(set(lines)), indent=1))
+
+
+def core_note(changes):
+    if not changes:
+        return ""
+    shown = ", ".join(c[3:] for c in changes[:10]) + (f" and {len(changes) - 10} more" if len(changes) > 10 else "")
+    return (f"Openbravo core files changed outside the kit's guards: {shown}. Tell the user; core changes belong in a "
+            ".diff kept in a custom repo, not in core.")
+
+
+# ------------------------------------------------------------------ decision
+def evaluate(ev: Event, agent: str) -> Verdict:
+    kit = ev.project / KIT
+    if ev.kind in ("edit", "unknown"):
+        guard = guard_bash.load_json(kit / "guard.json", [])
+        allow_core = os.environ.get("OB_ALLOW_CORE_EDIT") == "1"
+        for p in ev.paths:
+            why = guard_core.blocked_reason(p, guard, ev.project, allow_core)
+            if why:
+                if ev.kind == "unknown":
+                    log(ev.project, f"{agent}: unknown tool {ev.tool} names a protected path, denied: {p}")
+                return Verdict("deny", f"Blocked edit of {p}: {why}")
+        if ev.kind == "edit" and not ev.paths:
+            log(ev.project, f"{agent}: {ev.tool} without a file path")
+        if ev.kind == "unknown" and (ev.paths or ev.command):
+            log(ev.project, f"{agent}: unknown tool {ev.tool} (paths {ev.paths}, command {ev.command[:200]!r})")
+        return Verdict("allow")
+    if ev.kind == "shell":
+        reasons = guard_bash.decide_reasons(ev.command, ev.cwd, ev.project)  # before any pre-approval
+        if reasons:
+            text = "Openbravo safety check: " + "; ".join(reasons)
+            if guard_bash.load_json(kit / "config.json", {}).get("bash_guard_mode") == "deny":
+                return Verdict("deny", text + ". If you really want this, run it yourself with `! <command>`.")
+            return Verdict("ask", text)
+        return Verdict("approve" if is_preapproved(ev.command) else "allow")
+    if ev.kind == "post_edit":
+        ob_deploy.HERE = kit  # the instance found, which may not be the kit this script runs from
+        cfg = ob_deploy.load_cfg()
+        msgs = [ob_sync.handle(p, cfg) for p in ev.paths] if cfg.get("openbravo_root") else []
+        return Verdict("allow", context=" ".join(m for m in msgs if m))
+    if ev.kind == "post_shell":
+        changes = core_changes(ev.project)
+        if changes:  # report each change once
+            save_baseline(ev.project, guard_bash.load_json(baseline_file(ev.project), []) + changes)
+        return Verdict("allow", context=core_note(changes))
+    if ev.kind == "session":
+        changes = core_changes(ev.project)
+        save_baseline(ev.project, core_status(ev.project))
+        parts = [ob_status.reminder(ev.project)]
+        errors = kit / "run/hook-errors.log"
+        n = len(errors.read_text().splitlines()) if errors.is_file() else 0
+        if n:
+            parts.append(f"The Openbravo kit's hook logged {n} problem(s) in {KIT}/run/hook-errors.log: tell the user "
+                         "and show its last lines.")
+        parts.append(core_note(changes))
+        return Verdict("allow", context=" ".join(p for p in parts if p))
+    return Verdict("allow")
+
+
+# ------------------------------------------------------------------ adapters
+def absolute(p, cwd):
+    return os.path.join(cwd, os.path.expanduser(p))
+
+
+def arg_paths(args, cwd):
+    """Path-like string arguments of a tool this kit does not know, at any nesting."""
+    out = []
+
+    def walk(v, key=""):
+        if isinstance(v, dict):
+            for k, x in v.items():
+                walk(x, str(k))
+        elif isinstance(v, list):
+            for x in v:
+                walk(x, key)
+        elif isinstance(v, str) and v and "\n" not in v and ("/" in v or re.search("path|file", key, re.I)):
+            out.append(absolute(v, cwd))
+    walk(args)
+    return out
+
+
+CLAUDE_EDIT = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+
+
+def claude_parse(data: dict, event: str) -> Event:
+    tool, ti = data.get("tool_name") or "", data.get("tool_input") or {}
+    cwd = data.get("cwd") or os.getcwd()
+    post, paths, command = event == "post", [], ""
+    if event == "session":
+        kind = "session"
+    elif tool in CLAUDE_EDIT:
+        kind = "post_edit" if post else "edit"
+        paths = [absolute(p, cwd) for p in (ti.get("file_path"), ti.get("notebook_path")) if p]
+    elif tool == "Bash":
+        kind, command = ("post_shell" if post else "shell"), ti.get("command") or ""
+    else:
+        kind = "unknown"
+        if not post:  # judged (and logged) once, before it runs
+            paths, command = arg_paths(ti, cwd), str(ti.get("command") or "")
+    env = os.environ.get("CLAUDE_PROJECT_DIR")
+    project = Path(env) if env and (Path(env) / KIT).is_dir() else find_project(cwd, paths)
+    return Event(kind, tool, paths, command, cwd, project)
+
+
+def claude_render(v: Verdict, ev: Event) -> tuple[str, int]:
+    """Never says allow: approve/allow print nothing, so Claude's own permission rules still apply."""
+    if ev.kind in ("post_edit", "post_shell", "session"):
+        name = "SessionStart" if ev.kind == "session" else "PostToolUse"
+        return (json.dumps({"hookSpecificOutput": {"hookEventName": name, "additionalContext": v.context}})
+                if v.context else ""), 0
+    if ev.kind == "shell" and v.decision in ("ask", "deny"):
+        return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": v.decision,
+                                                  "permissionDecisionReason": v.reason}}), 0
+    if v.decision == "deny":
+        return v.reason, 2  # exit 2 blocks the tool call and shows stderr to Claude
+    return "", 0
+
+
+ADAPTERS: dict[str, tuple[Callable[[dict, str], Event], Callable[[Verdict, Event], tuple[str, int]]]] = {
+    "claude": (claude_parse, claude_render),
+}
+
+
+# ------------------------------------------------------------------ entry point
+def stamp(ev, agent, event):
+    f = ev.project / KIT / f"run/hook-stamp-{agent}.json"
+    data = guard_bash.load_json(f, {})
+    data[f"{event}:{ev.tool}"] = now()
+    hook = ev.project / HOOK_FILES.get(agent, "-")
+    data["config_hash"] = hashlib.sha256(hook.read_bytes()).hexdigest() if hook.is_file() else ""
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(data, indent=2))
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 2 or argv[0] not in ADAPTERS or argv[1] not in ("pre", "post", "session"):
+        print(f"usage: ob_hook.py {'|'.join(ADAPTERS)} pre|post|session", file=sys.stderr)
+        return 0  # a miswired hook must not block every tool call
+    agent, event = argv
+    parse, render = ADAPTERS[agent]
+    fail = Verdict("allow" if agent == "claude" else "deny",  # Claude still asks per command; the others may not
+                   f"The Openbravo kit's safety hook failed (see {KIT}/run/hook-errors.log); not running this unchecked.")
+    problem = None
+    try:
+        ev = parse(json.load(sys.stdin), event)
+    except Exception as e:  # noqa: BLE001
+        ev, problem = parse({}, event), f"unreadable payload ({e.__class__.__name__}: {e})"
+    if ev.project is None:
+        return 0
+    try:
+        v = fail if problem else evaluate(ev, agent)
+    except Exception as e:  # noqa: BLE001
+        tb = traceback.extract_tb(e.__traceback__)[-1]
+        v, problem = fail, f"{e.__class__.__name__}: {e} ({Path(tb.filename).name}:{tb.lineno})"
+    try:
+        if problem:
+            log(ev.project, f"{agent} {event} {ev.tool}: {problem}")
+        stamp(ev, agent, event)
+    except OSError:
+        pass  # a read-only kit folder must not change the verdict
+    out, code = render(v, ev)
+    if out:
+        print(out, file=sys.stderr if code == 2 else sys.stdout)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

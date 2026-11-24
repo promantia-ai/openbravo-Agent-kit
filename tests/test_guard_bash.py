@@ -1,7 +1,5 @@
 """Decision table for the Bash safety hook: python3 -m unittest discover -s tests"""
 import json
-import os
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -53,6 +51,16 @@ ASK = [
     "bash -c 'rm -rf /tmp/x'",
     "python3 .openbravo-kit/bin/ob_deploy.py ant smartbuild -Dlocal=no",
     "python3 .openbravo-kit/bin/ob_deploy.py ant update.database",
+    "cat x.sql | psql",
+    "cat x.sql | psql -d db",
+    "psql -d db < x.sql",
+    "psql",
+    "psql -d db",
+    "bash",
+    "curl -s https://x | sh",
+    "python3",
+    "bash <<'EOF'\nrm -rf x\nEOF",
+    "cat x.py | python3",
 ]
 
 ALLOW = [
@@ -82,6 +90,13 @@ ALLOW = [
     "python3 -c 'print(1)'",
     "python3 .openbravo-kit/bin/ob_deploy.py ant smartbuild",
     "python3 .openbravo-kit/bin/ob_deploy.py tomcat restart",
+    "python3 script.py",
+    "python3 - <<'EOF'\nprint(1)\nEOF",
+    "psql -d db <<'SQL'\nselect 1;\nSQL",
+    "python3 -m json.tool a.json",
+    "bash script.sh",
+    "bash -lc 'ls'",
+    "psql -d db -f /nonexistent.sql",
     "",
 ]
 
@@ -120,7 +135,13 @@ class GuardBashTest(unittest.TestCase):
                f"cd {ob} && sed -i -e 's/a/b/' src-core/A.java",
                f"cd {ob} && patch -p1 < /tmp/fix.diff",
                f"cd {ob} && git apply /tmp/fix.diff",
-               f"perl -pi -e 's/a/b/' {self.core}/A.java"]
+               f"perl -pi -e 's/a/b/' {self.core}/A.java",
+               f"cd {ob} && git checkout HEAD src-core/x",
+               f"cd {ob} && git restore --staged src-core/x",
+               f"cd {ob} && git pull",
+               f"cd {ob} && git stash pop",
+               f"apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: {self.core}/A.java\n@@\n-a\n+b\n*** End Patch\nEOF",
+               f"apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: {self.custom}/A.java\n*** Move to: {self.vendor}/B.java\n*** End Patch\nEOF"]
         allow = [f"sed -i 's/a/b/' {self.custom}/A.java",
                  f"sed 's/a/b/' {self.core}/A.java",
                  f"cp {self.core}/A.java /tmp/scratch/",
@@ -128,7 +149,10 @@ class GuardBashTest(unittest.TestCase):
                  f"cd {self.custom} && patch -p1 < /tmp/fix.diff",
                  f"cd {ob} && patch --dry-run -p1 < /tmp/fix.diff",
                  f"cd {ob} && git apply --check /tmp/fix.diff",
-                 f"diff -u {self.core}/A.java /tmp/A.java > {self.custom}/patches/core.diff"]
+                 f"diff -u {self.core}/A.java /tmp/A.java > {self.custom}/patches/core.diff",
+                 f"cd {self.custom} && git pull",
+                 f"cd {self.custom} && git checkout HEAD A.java",
+                 f"apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: {self.custom}/A.java\n+x\n*** End Patch\nEOF"]
         for c in ask:
             with self.subTest(cmd=c):
                 self.assertTrue(self.reasons(c), c)
@@ -148,33 +172,21 @@ class GuardBashTest(unittest.TestCase):
         f.write_text("select 1;")
         self.assertEqual(self.reasons(f"psql -d db -f {f}"), [])
 
-    def run_hook(self, cmd, cfg=None):
+    def test_patch_paths(self):
+        patch = ("*** Begin Patch\n*** Add File: /a/new.txt\n+x\n*** Update File: b.py\n*** Move to: c.py\n"
+                 "*** Delete File: /d\n*** End Patch\n")
+        self.assertEqual(guard_bash.patch_paths(patch), ["/a/new.txt", "b.py", "c.py", "/d"])
+
+    def test_decide_reasons(self):
         ws = self.tmp / "ws"
-        (ws / ".openbravo-kit").mkdir(parents=True, exist_ok=True)
+        (ws / ".openbravo-kit").mkdir(parents=True)
         (ws / ".openbravo-kit/guard.json").write_text(json.dumps(self.guard))
-        (ws / ".openbravo-kit/config.json").write_text(json.dumps(cfg or {}))
-        env = dict(os.environ, CLAUDE_PROJECT_DIR=str(ws))
-        r = subprocess.run([sys.executable, str(BIN / "guard_bash.py")], capture_output=True, text=True, env=env,
-                           input=json.dumps({"tool_input": {"command": cmd}, "cwd": str(ws)}))
-        self.assertEqual(r.returncode, 0)
-        return json.loads(r.stdout) if r.stdout.strip() else None
-
-    def test_hook_output(self):
-        out = self.run_hook("ant update.database -Dforce=true")
-        hso = out["hookSpecificOutput"]
-        self.assertEqual(hso["permissionDecision"], "ask")
-        self.assertEqual(hso["hookEventName"], "PreToolUse")
-        self.assertIn("-Dforce=true", hso["permissionDecisionReason"])
-        self.assertIsNone(self.run_hook("ant smartbuild"))
-        self.assertEqual(self.run_hook("rm -rf x", {"bash_guard_mode": "deny"})["hookSpecificOutput"]["permissionDecision"], "deny")
-
-    def test_no_env_bypass(self):
-        os.environ["OB_ALLOW_CORE_EDIT"] = "1"
-        try:
-            self.assertIsNotNone(self.run_hook("rm -rf x"))
-        finally:
-            del os.environ["OB_ALLOW_CORE_EDIT"]
-
+        reasons = guard_bash.decide_reasons("ant update.database -Dforce=true", str(ws), str(ws))
+        self.assertIn("-Dforce=true", reasons[0])
+        self.assertEqual(guard_bash.decide_reasons("ant smartbuild", str(ws), str(ws)), [])
+        self.assertTrue(guard_bash.decide_reasons(f"echo x > {self.vendor}/a.js", str(ws), str(ws)))  # guard.json
+        self.assertTrue(guard_bash.decide_reasons("echo x > .openbravo-kit/guard.json", str(ws), str(ws)))  # self
+        self.assertTrue(guard_bash.decide_reasons("cp a src-wad/x", str(ws), str(ws)))  # core floor
 
 if __name__ == "__main__":
     unittest.main()

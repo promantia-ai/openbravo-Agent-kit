@@ -27,19 +27,24 @@ KIT_SRC, SKILLS_SRC, AGENTS_SRC = ROOT_SRC / "kit", ROOT_SRC / "skills", ROOT_SR
 IMPORT_LINE = "@.openbravo-kit/rules.md"
 OLD_IMPORT_LINE = "@.claude/openbravo/rules.md"
 _SCRIPTS = ("guard_core", "guard_bash", "ob_sync", "ob_status")
-GUARD_CMD, BASH_GUARD_CMD, SYNC_CMD, STATUS_CMD = (
-    f'python3 "$CLAUDE_PROJECT_DIR/.openbravo-kit/bin/{s}.py"' for s in _SCRIPTS)
-HOOKS = [("PreToolUse", "Edit|Write|MultiEdit|NotebookEdit", GUARD_CMD),
-         ("PreToolUse", "Bash", BASH_GUARD_CMD),
-         ("PostToolUse", "Edit|Write|MultiEdit", SYNC_CMD),
-         ("SessionStart", "startup|resume", STATUS_CMD)]  # reminds until /ob-start is finished
-# DB-changing ant targets are deliberately absent: the Bash guard asks for them every time (also via ob_deploy.py ant).
-ALLOW = ["Bash(python3 .openbravo-kit/bin/ob_scan.py:*)", "Bash(python3 .openbravo-kit/bin/ob_deploy.py:*)",
-         "Bash(python3 .openbravo-kit/bin/ob_setup.py check:*)", "Bash(python3 .openbravo-kit/bin/ob_setup.py export:*)",
-         "Bash(python3 .openbravo-kit/bin/ob_eclipse.py check:*)", "Bash(python3 .openbravo-kit/bin/ob_status.py:*)",
-         "Bash(ant smartbuild:*)", "Bash(ant compile.development:*)", "Bash(ant compile.web:*)"]
+sys.path.insert(0, str(KIT_SRC / "bin"))
+import ob_hook  # noqa: E402  (the pre-approved command list lives with the guard that checks it)
+
+
+def hook_command(event):
+    """Claude hook command; the sh wrapper exits 0 when the kit is gone, so a moved instance never blocks every tool."""
+    hook = "$CLAUDE_PROJECT_DIR/.openbravo-kit/bin/ob_hook.py"
+    return f"sh -c '[ -f \"{hook}\" ] && exec python3 \"{hook}\" claude {event}; exit 0'"
+
+
+HOOKS = [("PreToolUse", "Edit|Write|MultiEdit|NotebookEdit|Bash", hook_command("pre")),
+         ("PostToolUse", "Edit|Write|MultiEdit|Bash", hook_command("post")),
+         ("SessionStart", "startup|resume", hook_command("session"))]  # reminds until /ob-start is finished
+# DB-changing ant targets are deliberately absent: the shell guard asks for them every time (also via ob_deploy.py ant).
+ALLOW = [f"Bash({' '.join(c)}:*)" for c in ob_hook.ALLOW_CMDS]
 # every hook command / allow entry an older kit wrote; later layouts extend these
-LEGACY_COMMANDS = [f'python3 "$CLAUDE_PROJECT_DIR/.claude/openbravo/bin/{s}.py"' for s in _SCRIPTS]
+LEGACY_COMMANDS = [f'python3 "$CLAUDE_PROJECT_DIR/{d}/bin/{s}.py"' for d in (".claude/openbravo", ".openbravo-kit")
+                   for s in _SCRIPTS]  # v2, then the interim commands of the first .openbravo-kit layout
 LEGACY_ALLOW = ["Bash(ant export.database:*)", "Bash(ant update.database:*)"] + [  # v1 granted these two
     a.replace(".openbravo-kit", ".claude/openbravo") for a in ALLOW if "openbravo-kit" in a]
 LOCAL_PATHS = [".openbravo-kit/", ".claude/skills/ob-*/", ".claude/agents/ob-*.md", ".claude/settings.local.json",
@@ -235,8 +240,7 @@ def main():
     # repos that modules/ links into live outside the workspace: let Claude read (and, if custom, edit) them
     cfg_file = kit / "config.json"
     cfg = json.loads(cfg_file.read_text())
-    sys.path.insert(0, str(kit / "bin"))
-    import ob_instance  # noqa: E402  (the copy just installed)
+    import ob_instance  # noqa: E402
     mode = a.server_mode or cfg.get("server_mode")
     if not mode:
         if sys.stdin.isatty():

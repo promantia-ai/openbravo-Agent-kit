@@ -1,44 +1,46 @@
 #!/usr/bin/env python3
-"""PreToolUse hook: block Edit/Write on Openbravo core, vendor modules and deployed copies.
-Paths come from .openbravo-kit/guard.json (written by ob_scan.py).
-Bypass for one session: start Claude with OB_ALLOW_CORE_EDIT=1.
+"""Edit guard used by ob_hook.py: block edits of Openbravo core, vendor modules, deployed copies and the kit itself.
+Paths come from .openbravo-kit/guard.json (written by ob_scan.py) plus a fixed floor that is guarded whatever it says.
+OB_ALLOW_CORE_EDIT=1 lifts the core/vendor part for one session; the kit's own files stay protected.
 Shell writes (sed -i, cp, patch, ...) into the same paths are handled by guard_bash.py, which asks instead."""
+from __future__ import annotations
+
 import json
 import os
-import sys
 from pathlib import Path
 
+FLOOR = ("src-core", "src", "src-db", "src-wad", "src-trl", "modules_core", "lib", "build.xml")
+KIT_SELF = (".openbravo-kit/bin", ".openbravo-kit/guard.json", ".claude/settings.json", ".claude/settings.local.json",
+            ".codex/hooks.json", ".codex/config.toml", ".codex/rules", ".agents/hooks.json", ".agents/rules")
 
-def blocked_reason(path, entries):
+
+def ob_root(project):
+    """The Openbravo root the kit at `project` serves (the same folder, except in the v1 layout)."""
+    try:
+        ob = json.loads(Path(project, ".openbravo-kit/config.json").read_text()).get("openbravo_root")
+    except (OSError, ValueError, AttributeError):
+        ob = None
+    return os.path.realpath(ob or project)
+
+
+def always_guarded(project):
+    """(kit self-protection, core floor) entries for the instance at `project`, independent of guard.json."""
+    project, ob = os.path.realpath(project), ob_root(project)
+    kit = [{"path": os.path.join(project, f), "reason": "the kit's own guard and the agents' hook/rules files are "
+            "changed by install.py only"} for f in KIT_SELF]
+    floor = [{"path": os.path.join(ob, f), "reason": "Openbravo core (always protected)"} for f in FLOOR]
+    return kit, floor
+
+
+def match(path, entries):
     real = os.path.realpath(path)
     for e in entries:
-        base = e["path"]
-        if real == base or real.startswith(base.rstrip(os.sep) + os.sep):
+        base = e["path"].rstrip(os.sep)
+        if real == base or real.startswith(base + os.sep):
             return e["reason"]
     return None
 
 
-def main():
-    if os.environ.get("OB_ALLOW_CORE_EDIT") == "1":
-        return 0
-    try:
-        data = json.load(sys.stdin)
-    except ValueError:
-        return 0
-    ti = data.get("tool_input") or {}
-    path = ti.get("file_path") or ti.get("notebook_path")
-    project = os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or "."
-    guard = Path(project) / ".openbravo-kit/guard.json"
-    if not path or not guard.is_file():
-        return 0
-    if not os.path.isabs(path):
-        path = os.path.join(data.get("cwd") or project, path)
-    reason = blocked_reason(path, json.loads(guard.read_text()))
-    if reason:
-        print(f"Blocked edit of {path}: {reason}", file=sys.stderr)
-        return 2  # exit 2 = block the tool call and show stderr to Claude
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+def blocked_reason(path, entries, project=None, allow_core=False):
+    kit, floor = always_guarded(project) if project else ([], [])
+    return match(path, kit) or (None if allow_core else match(path, floor + list(entries)))

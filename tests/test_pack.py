@@ -86,8 +86,8 @@ class PackTest(unittest.TestCase):
             env = dict(os.environ, CLAUDE_PROJECT_DIR=str(self.tmp / "ws"))
             (self.tmp / "ws/.openbravo-kit").mkdir(parents=True, exist_ok=True)
             (self.tmp / "ws/.openbravo-kit/guard.json").write_text(json.dumps(guard))
-            r = subprocess.run([sys.executable, str(BIN / "guard_core.py")], input=json.dumps(
-                {"tool_input": {"file_path": str(p)}}), capture_output=True, text=True, env=env)
+            r = subprocess.run([sys.executable, str(BIN / "ob_hook.py"), "claude", "pre"], input=json.dumps(
+                {"tool_name": "Edit", "tool_input": {"file_path": str(p)}}), capture_output=True, text=True, env=env)
             return r.returncode
         self.assertEqual(guard_rc(self.ob / "src-core/X.java"), 2)
         self.assertEqual(guard_rc(self.ob / "modules/org.openbravo.retail.posterminal/web/a.js"), 2)
@@ -110,9 +110,9 @@ class PackTest(unittest.TestCase):
                            check=True, capture_output=True)
         s = json.loads((self.custom / ".claude/settings.local.json").read_text())
         self.assertFalse((self.custom / ".claude/settings.json").exists())
-        self.assertEqual([e["matcher"] for e in s["hooks"]["PreToolUse"]], ["Edit|Write|MultiEdit|NotebookEdit", "Bash"])
+        self.assertEqual([e["matcher"] for e in s["hooks"]["PreToolUse"]], ["Edit|Write|MultiEdit|NotebookEdit|Bash"])
         self.assertNotIn("Bash(ant update.database:*)", s["permissions"]["allow"])
-        self.assertEqual([e["matcher"] for e in s["hooks"]["PostToolUse"]], ["Edit|Write|MultiEdit"])
+        self.assertEqual([e["matcher"] for e in s["hooks"]["PostToolUse"]], ["Edit|Write|MultiEdit|Bash"])
         self.assertEqual((self.custom / "CLAUDE.local.md").read_text().count("@.openbravo-kit/rules.md"), 1)
         self.assertFalse((self.custom / "CLAUDE.md").exists())
         self.assertIn(str(self.ob), s["permissions"]["additionalDirectories"])
