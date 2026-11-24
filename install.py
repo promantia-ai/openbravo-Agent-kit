@@ -28,20 +28,15 @@ IMPORT_LINE = "@.openbravo-kit/rules.md"
 OLD_IMPORT_LINE = "@.claude/openbravo/rules.md"
 _SCRIPTS = ("guard_core", "guard_bash", "ob_sync", "ob_status")
 sys.path.insert(0, str(KIT_SRC / "bin"))
-import ob_hook  # noqa: E402  (the pre-approved command list lives with the guard that checks it)
+import ob_agents  # noqa: E402  (each agent's layer; the Claude entries below come from it)
 
 
 def hook_command(event):
-    """Claude hook command; the sh wrapper exits 0 when the kit is gone, so a moved instance never blocks every tool."""
-    hook = "$CLAUDE_PROJECT_DIR/.openbravo-kit/bin/ob_hook.py"
-    return f"sh -c '[ -f \"{hook}\" ] && exec python3 \"{hook}\" claude {event}; exit 0'"
+    return ob_agents.hook_command("claude", event)
 
 
-HOOKS = [("PreToolUse", "Edit|Write|MultiEdit|NotebookEdit|Bash", hook_command("pre")),
-         ("PostToolUse", "Edit|Write|MultiEdit|Bash", hook_command("post")),
-         ("SessionStart", "startup|resume", hook_command("session"))]  # reminds until /ob-start is finished
-# DB-changing ant targets are deliberately absent: the shell guard asks for them every time (also via ob_deploy.py ant).
-ALLOW = [f"Bash({' '.join(c)}:*)" for c in ob_hook.ALLOW_CMDS]
+HOOKS = [(ev, matcher, hook_command(arg)) for ev, matcher, arg in ob_agents.CLAUDE_HOOKS]
+ALLOW = ob_agents.ALLOW  # DB-changing ant targets are absent: the shell guard asks for them every time
 # every hook command / allow entry an older kit wrote; later layouts extend these
 LEGACY_COMMANDS = [f'python3 "$CLAUDE_PROJECT_DIR/{d}/bin/{s}.py"' for d in (".claude/openbravo", ".openbravo-kit")
                    for s in _SCRIPTS]  # v2, then the interim commands of the first .openbravo-kit layout
@@ -144,28 +139,6 @@ def migrate_v2(ws):
     return changed
 
 
-def git_exclude(ws):
-    """Add the kit's local paths to .git/info/exclude of the repo containing ws (if any). Returns the file or None."""
-    def git(*args):
-        r = subprocess.run(["git", "-C", str(ws), *args], capture_output=True, text=True)
-        return r.stdout.strip() if r.returncode == 0 else None
-    top = git("rev-parse", "--show-toplevel")
-    excl = git("rev-parse", "--git-path", "info/exclude")
-    if not top or not excl:
-        return None
-    excl = Path(excl) if Path(excl).is_absolute() else ws / excl
-    prefix = "" if Path(top).resolve() == ws else str(ws.relative_to(Path(top).resolve())) + "/"
-    lines = excl.read_text().splitlines() if excl.is_file() else []
-    want = [f"/{prefix}{p}" for p in LOCAL_PATHS]
-    new = [w for w in want if w not in lines]
-    if new:
-        excl.parent.mkdir(parents=True, exist_ok=True)
-        if "# openbravo-claude-starter (local files)" not in lines:
-            new.insert(0, "# openbravo-claude-starter (local files)")
-        excl.write_text("\n".join(lines + new) + "\n")
-    return excl
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("workspace", nargs="?", default=".")
@@ -222,7 +195,7 @@ def main():
         print(f"NOTE: CLAUDE.md still has the old line {OLD_IMPORT_LINE} (v1 install); the path is dead now, remove it "
               "(left untouched because CLAUDE.md may be shared).")
 
-    excl = git_exclude(ws)
+    excl = ob_agents.git_exclude(ws, LOCAL_PATHS)
     if excl:
         print(f"Kit files are excluded from git via {excl} (local only).")
 
