@@ -208,9 +208,17 @@ class Checker:
                 if i + 1 < len(args) and args[i + 1] == "ant":
                     self.c_ant(args[i + 2:], raw)
                 return
+        code = [args[i + 1] for i, a in enumerate(args[:-1]) if re.match(r"^-[a-zA-Z]*c$", a)]
+        if any(re.search(r"\bpty\b", c) for c in code):
+            self.pseudo_terminal()
         if not self.heredoc:  # a heredoc script is visible in the command, like -c
             self.interactive(self.name, args, "cm")
     c_python = c_python3
+
+    def pseudo_terminal(self, *_):
+        """A pseudo-terminal makes the kit's scripts take it for the developer at a terminal (role/root changes)."""
+        self.reasons.append(f"{self.name} runs a command in a pseudo-terminal, which the kit reserves for the developer")
+    c_script = c_unbuffer = c_expect = pseudo_terminal
 
     def c_apply_patch(self, args, raw):
         self.writes_into(patch_paths(raw), "apply_patch edits")

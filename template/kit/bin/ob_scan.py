@@ -21,7 +21,6 @@ import ob_index  # noqa: E402
 import ob_instance  # noqa: E402
 
 MARKER = Path("src-db/database/sourcedata/AD_MODULE.xml")
-INSTALLER_ENV = "OB_KIT_INSTALLER"  # set by install.py only: it may set the roots without a terminal of its own
 # Openbravo root folders that belong to the platform itself (never edit; extend instead).
 CORE_DIRS = ["src", "src-core", "src-db", "src-wad", "src-trl", "src-util", "src-test",
              "src-jmh", "web", "WebContent", "lib", "referencedata", "build.xml"]
@@ -530,6 +529,30 @@ def render_points(mods):
     return "\n".join(out) + "\n"
 
 
+def widening(guard_file, guard, old_cfg, cfg, ws, entries):
+    """What this scan would open up compared with config.json as stored: paths the stored settings guard and the new
+    ones do not, and new Codex writable roots. Repos confirmed as custom in line with the scanner's suggestion are
+    expected (ob_instance.widens already stopped the others). A first scan (no guard.json yet) opens nothing."""
+    if not guard_file.is_file():
+        return []
+    dropped = []
+    if any(old_cfg.get(k) != cfg.get(k) for k in ("openbravo_root", "custom_roots", "custom_prefixes", "repos")):
+        ob = old_cfg.get("openbravo_root")
+        if ob != cfg.get("openbravo_root"):
+            entries = ob_instance.module_entries(ob) if ob and Path(ob).is_dir() else []
+        roots = [r for r in old_cfg.get("custom_roots") or [] if Path(r).is_dir()]
+        old = build_guard(classify(roots, ob, old_cfg.get("custom_prefixes") or [], old_cfg.get("repos"), entries), ob)
+        new_paths = {e["path"] for e in guard}
+        dropped = [e["path"] for e in old if e["path"] not in new_paths]
+    old_repos = old_cfg.get("repos") or {}
+    became_custom = [os.path.realpath(p) for p, r in (cfg.get("repos") or {}).items()
+                     if ob_instance.effective_role(r) == "custom"
+                     and not (p in old_repos and ob_instance.effective_role(old_repos[p]) == "custom")]
+    expected = lambda p: any(p == r or p.startswith(r + os.sep) for r in became_custom)  # noqa: E731
+    roots = [r for r in ob_agents.writable_roots(ws, cfg) if r not in ob_agents.writable_roots(ws, old_cfg)]
+    return [p for p in dict.fromkeys(dropped + roots) if not expected(os.path.realpath(p))]
+
+
 def human_only(argv, why):
     """Stop before anything is written, with the exact command for the developer to run in their terminal."""
     cmd = shlex.join(["python3", str(Path(__file__).resolve()), *(sys.argv[1:] if argv is None else argv)])
@@ -555,11 +578,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     cfg_file = Path(a.out) / "config.json"
     cfg = json.loads(cfg_file.read_text()) if cfg_file.is_file() else {}
-    real = lambda paths: sorted(os.path.realpath(p) for p in paths if p)  # noqa: E731
-    moved = ((a.openbravo and real([a.openbravo]) != real([cfg.get("openbravo_root")]))
-             or (a.custom and real(a.custom) != real(cfg.get("custom_roots") or [])))
-    if moved and not sys.stdin.isatty() and os.environ.get(INSTALLER_ENV) != "1":
-        human_only(argv, "Changing the Openbravo root or the custom roots decides what the guard protects")
+    old_cfg = json.loads(json.dumps(cfg))  # update_repos changes the repo entries in place
     cfg["custom_roots"] = a.custom or cfg.get("custom_roots", [])
     cfg["openbravo_root"] = a.openbravo or cfg.get("openbravo_root")
     cfg["custom_prefixes"] = a.custom_prefix or cfg.get("custom_prefixes", [])
@@ -591,11 +610,18 @@ def main(argv=None):
             cfg["in_development_note"] = why
 
     mods = classify(cfg["custom_roots"], ob, cfg["custom_prefixes"], cfg.get("repos"), entries)
+    out = Path(a.out)
+    ws = out.parent if out.name == ".openbravo-kit" else None
+    guard = build_guard(mods, ob)
+    if not sys.stdin.isatty():
+        widened = widening(out / "guard.json", guard, old_cfg, cfg, ws or out.resolve().parent, entries)
+        if widened:
+            human_only(argv, f"This would let the agent write to {', '.join(widened[:5])}"
+                             + (f" and {len(widened) - 5} more" if len(widened) > 5 else ""))
     custom_repos = [p for p, r in (cfg.get("repos") or {}).items() if ob_instance.effective_role(r) == "custom"]
     patches = find_patches(cfg["custom_roots"] + custom_repos)
     checks = ob_index.evaluate_checks(mods)
     flagged = ob_index.flagged_files(mods, checks)
-    out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "module-map.md").write_text(render_map(mods, patches, cfg, checks, entries))
     (out / "extension-points.md").write_text(render_points(mods))
@@ -604,8 +630,7 @@ def main(argv=None):
     utxt, ktxt, nkinds = ob_index.ui_index(mods, ob, flagged)
     (out / "ui-index.md").write_text(utxt)
     (out / "ui-kinds.md").write_text(ktxt)
-    (out / "guard.json").write_text(json.dumps(build_guard(mods, ob), indent=2))
-    ws = out.parent if out.name == ".openbravo-kit" else None
+    (out / "guard.json").write_text(json.dumps(guard, indent=2))
     arch = Path(a.docs) if a.docs else (ws / "docs/ob/architecture.md" if ws else None)
     if arch:
         write_architecture(arch, render_architecture(mods, cfg))

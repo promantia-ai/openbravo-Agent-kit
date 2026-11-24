@@ -8,7 +8,6 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "template/kit/bin"
@@ -61,7 +60,7 @@ class PackTest(unittest.TestCase):
 
     def test_scan(self):
         out = self.tmp / "out"
-        with redirect_stdout(io.StringIO()), mock.patch.dict(os.environ, {ob_scan.INSTALLER_ENV: "1"}):
+        with redirect_stdout(io.StringIO()):
             ob_scan.main(["--custom", str(self.custom), "--openbravo", str(self.ob), "--out", str(out), "--no-runtime"])
         mmap = (out / "module-map.md").read_text()
         points = (out / "extension-points.md").read_text()
@@ -100,7 +99,7 @@ class PackTest(unittest.TestCase):
         shutil.rmtree(link)
         link.symlink_to(self.custom / "com.acme.pos")
         out = self.tmp / "out2"
-        with redirect_stdout(io.StringIO()), mock.patch.dict(os.environ, {ob_scan.INSTALLER_ENV: "1"}):
+        with redirect_stdout(io.StringIO()):
             ob_scan.main(["--custom", str(self.custom), "--openbravo", str(self.ob), "--out", str(out), "--no-runtime"])
         paths = {g["path"] for g in json.loads((out / "guard.json").read_text())}
         self.assertNotIn(str((self.custom / "com.acme.pos").resolve()), paths)

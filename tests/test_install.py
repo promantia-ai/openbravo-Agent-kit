@@ -60,6 +60,18 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(self.cfg()["agents"], ["claude"])
         self.assertTrue((self.ob / "docs/ob/architecture.md").is_file())
 
+    def test_rerun_with_new_settings_without_a_terminal(self):
+        # install.py writes the developer's settings before scanning, so its scan never needs a terminal
+        self.install("--agent", "codex")
+        tomcat = self.t / "tomcat"
+        self.install("--catalina-home", str(tomcat), "--custom-prefix", "org.other")
+        cfg = self.cfg()
+        self.assertEqual(cfg["tomcat"]["catalina_base"], str(tomcat))
+        self.assertEqual(cfg["custom_prefixes"], ["com.acme", "org.other"])
+        self.assertIn(json.dumps(str(tomcat)), (self.ob / ".codex/config.toml").read_text())
+        guard = {g["path"] for g in json.loads((self.ob / ".openbravo-kit/guard.json").read_text())}
+        self.assertNotIn(str((self.ob / "modules/org.other.vendor").resolve()), guard)
+
     def test_two_agents(self):
         out = self.install("--agent", "claude", "--agent", "codex")
         self.assertIn("/hooks", out)

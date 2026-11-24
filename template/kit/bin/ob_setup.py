@@ -310,6 +310,9 @@ def agent_checks(cfg, ok, probs):
     changes = ob_hook.core_changes(ws)  # since the last session start
     if changes:
         probs.append(ob_hook.core_note(changes))
+    drops = ob_hook.guard_drops(ws)
+    if drops:
+        probs.append(ob_hook.guard_note(drops))
 
 
 # ------------------------------------------------------------------ link

@@ -94,15 +94,10 @@ class InstanceTest(unittest.TestCase):
         self.ob, self.repo_a, self.repo_b = ob, repo_a, repo_b
         self.out = t / "out"
 
-    def scan(self, *extra, tty=False, installer=True):
-        """installer: run as install.py does (it may set the Openbravo root); tty: from the developer's terminal."""
-        env = {ob_scan.INSTALLER_ENV: "1"} if installer else {}
-        with redirect_stdout(io.StringIO()) as buf, mock.patch("sys.stdin", Stdin(tty)), \
-                mock.patch.dict(os.environ, env):
-            if not installer:
-                os.environ.pop(ob_scan.INSTALLER_ENV, None)
-            ob_scan.main(["--openbravo", str(self.ob), "--custom-prefix", "com.acme", "--out", str(self.out),
-                          "--no-runtime", *extra])
+    def scan(self, *extra, tty=False, base=("--openbravo", "{ob}", "--custom-prefix", "com.acme", "--no-runtime")):
+        """tty: run from the developer's terminal (else as an agent's shell would)."""
+        with redirect_stdout(io.StringIO()) as buf, mock.patch("sys.stdin", Stdin(tty)):
+            ob_scan.main([b.format(ob=self.ob) for b in base] + ["--out", str(self.out), *extra])
         return buf.getvalue()
 
     def refused(self, *extra):
@@ -110,7 +105,7 @@ class InstanceTest(unittest.TestCase):
         files = lambda: {f.name: f.read_bytes() for f in self.out.glob("*") if f.is_file()}  # noqa: E731
         before = files()
         with redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as e:
-            self.scan(*extra, installer=False)
+            self.scan(*extra)
         self.assertNotIn(e.exception.code, (0, None))
         self.assertEqual(files(), before)
         return str(e.exception.code) + err.getvalue()
@@ -176,32 +171,62 @@ class InstanceTest(unittest.TestCase):
 
     def test_confirm_custom_as_suggested_ok(self):
         self.scan()
-        self.scan("--repo-role", f"{self.repo_a}=custom", installer=False)
+        self.scan("--repo-role", f"{self.repo_a}=custom")
         self.assertEqual(self.role(self.repo_a), dict(self.role(self.repo_a), role="custom", confirmed=True))
-        self.scan("--confirm-suggested", installer=False)  # accepts the suggestions, vendor stays vendor
+        self.scan("--confirm-suggested")  # accepts the suggestions, vendor stays vendor
         self.assertEqual(self.role(self.repo_b)["role"], "vendor")
 
     def test_changing_the_instance_root_needs_tty(self):
-        self.refused()  # first scan, as an agent: it would set the Openbravo root
-        self.assertFalse((self.out / "config.json").exists())
-        self.scan()  # install.py
-        self.scan(installer=False)  # same root as config.json: fine
+        self.scan()  # first scan, from an agent's shell: no guard.json yet, nothing to open up
         other = self.t / "other"
         (other / "src-core").mkdir(parents=True)
         (other / "build.xml").write_text("<project/>")
-        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as e, mock.patch("sys.stdin", Stdin(False)):
-            ob_scan.main(["--openbravo", str(other), "--out", str(self.out), "--no-runtime"])
-        self.assertIn(f"--openbravo {other}", str(e.exception.code))
-        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit), mock.patch("sys.stdin", Stdin(False)):
-            ob_scan.main(["--custom", str(self.repo_a), "--out", str(self.out), "--no-runtime"])
+        msg = self.refused("--openbravo", str(other))  # the old core paths would lose their guard
+        self.assertIn(f"--openbravo {other}", msg)
+        self.refused("--custom", str(self.repo_a))  # unconfirmed modules would become custom
         self.assertEqual(json.loads((self.out / "config.json").read_text())["openbravo_root"], str(self.ob))
-        with redirect_stdout(io.StringIO()), mock.patch("sys.stdin", Stdin(True)):
-            ob_scan.main(["--openbravo", str(other), "--out", str(self.out), "--no-runtime"])
+        self.scan("--openbravo", str(other), tty=True)
         self.assertEqual(json.loads((self.out / "config.json").read_text())["openbravo_root"], str(other))
-        import ob_hook  # an agent setting install.py's variable itself is not pre-approved: it gets asked
-        self.assertTrue(ob_hook.is_preapproved(f"python3 .openbravo-kit/bin/ob_scan.py --openbravo {other}"))
-        self.assertFalse(ob_hook.is_preapproved(
-            f"{ob_scan.INSTALLER_ENV}=1 python3 .openbravo-kit/bin/ob_scan.py --openbravo {other}"))
+
+    def test_custom_prefix_widening_needs_tty(self):
+        self.scan("--confirm-suggested")
+        vendor = str((self.ob / "modules/org.other.vendor").resolve())
+        msg = self.refused("--custom-prefix", "org")
+        self.assertIn(vendor, msg)
+        self.assertIn(vendor, self.guard_paths())
+
+    def runtime_scan(self, *extra, tty=False):
+        """A scan that detects Tomcat (no database, no other Tomcat from the shell)."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CATALINA_", "JAVA_HOME"))}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(ob_instance, "in_development_modules", return_value=([], None)):
+            return self.scan(*extra, tty=tty, base=("--openbravo", "{ob}", "--custom-prefix", "com.acme"))
+
+    def test_catalina_base_change_needs_tty(self):
+        self.out = self.ob / ".openbravo-kit"
+        tomcat, other = self.t / "tomcat", self.t / "elsewhere"
+        self.runtime_scan("--confirm-suggested")
+        files = lambda: {f.name: f.read_bytes() for f in self.out.glob("*") if f.is_file()}  # noqa: E731
+        before = files()
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as e:
+            self.runtime_scan("--catalina-home", str(tomcat))  # the base becomes a Codex writable root
+        self.assertIn(f"write to {tomcat}", str(e.exception.code))
+        self.assertEqual(files(), before)
+        self.runtime_scan("--catalina-home", str(tomcat), tty=True)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.runtime_scan("--catalina-base", str(other))
+        cfg = json.loads((self.out / "config.json").read_text())
+        self.assertEqual(cfg["tomcat"]["catalina_base"], str(tomcat))
+        self.runtime_scan()  # a plain rescan keeps the same roots
+
+    def test_rescan_that_only_adds_guarded_paths_is_allowed(self):
+        self.scan("--confirm-suggested")
+        before = self.guard_paths()
+        self.scan("--repo-role", f"{self.repo_a}=vendor")  # more read-only: no terminal needed
+        self.assertLess(before, self.guard_paths())
+        self.scan()
+        (self.ob / "modules/org.openbravo.retail.posterminal").unlink()  # unlinking a module opens nothing up
+        self.scan()
 
     def test_role_change_refreshes_codex_roots(self):
         import ob_agents

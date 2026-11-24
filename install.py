@@ -23,7 +23,6 @@ your settings, module-roles.md and docs/ob/ notes are merged, never replaced. An
 """
 import argparse
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -273,20 +272,24 @@ def main():
     if excl:
         print(f"Kit files are excluded from git via {excl} (local only).")
 
-    cmd = [sys.executable, str(kit / "bin/ob_scan.py")]
-    for c in custom:
-        cmd += ["--custom", c]
-    if ob:
-        cmd += ["--openbravo", ob]
-    for p in a.custom_prefix:
-        cmd += ["--custom-prefix", p]
-    for flag in ("catalina_home", "catalina_base", "java_home"):
-        if getattr(a, flag):
-            cmd += ["--" + flag.replace("_", "-"), str(Path(getattr(a, flag)).resolve())]
-    subprocess.run(cmd, check=True, env=dict(os.environ, OB_KIT_INSTALLER="1"))  # see ob_scan.INSTALLER_ENV
-    cfg_file = kit / "config.json"
-    cfg = json.loads(cfg_file.read_text())
+    # The developer's settings go into config.json first: the scan then only applies them, so it never asks for the
+    # terminal ob_scan.py wants before it widens the guard (install.py may run without one).
     import ob_instance  # noqa: E402
+    cfg_file = kit / "config.json"
+    cfg = json.loads(cfg_file.read_text()) if cfg_file.is_file() else {}
+    if custom:
+        cfg["custom_roots"] = custom
+    if ob:
+        cfg["openbravo_root"] = ob
+    if a.custom_prefix:
+        cfg["custom_prefixes"] = a.custom_prefix
+    cli = {f: str(Path(getattr(a, f)).resolve())
+           for f in ("catalina_home", "catalina_base", "java_home") if getattr(a, f)}
+    if cli and cfg.get("openbravo_root"):
+        cfg["tomcat"] = ob_instance.runtime(cfg, ob_instance.instance_settings(cfg["openbravo_root"]), cli)
+    cfg_file.write_text(json.dumps(cfg, indent=2))
+    subprocess.run([sys.executable, str(kit / "bin/ob_scan.py")], check=True)
+    cfg = json.loads(cfg_file.read_text())
     mode = a.server_mode or cfg.get("server_mode")
     if not mode:
         if sys.stdin.isatty():

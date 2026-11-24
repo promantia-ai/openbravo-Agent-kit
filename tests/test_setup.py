@@ -310,6 +310,10 @@ class SetupTest(unittest.TestCase):
         f = self.ob / ".codex/hooks.json"
         f.write_text(f.read_text() + "\n")  # config changed after the last stamp: Codex wants a new /hooks approval
         self.assertIn(stale, self.doctor("codex"))
+        self.fire("codex", "session")  # a session start alone does not show the tool hooks fire again
+        self.assertIn(stale, self.doctor("codex"))
+        self.fire("codex", "pre")
+        self.assertNotIn(stale, self.doctor("codex"))
 
     def test_doctor_antigravity_paths(self):
         self.cfg["tomcat"] = {"catalina_base": str(self.t / "tomcat")}
@@ -326,6 +330,12 @@ class SetupTest(unittest.TestCase):
         self.assertNotIn("core files changed", self.doctor("claude"))
         (self.ob / "src-core/Hack.java").write_text("x")
         self.assertIn("src-core/Hack.java", self.doctor("claude"))
+
+    def test_doctor_guard_drops_since_session_start(self):
+        ob_hook.save_guard_baseline(self.ob, ob_hook.guard_paths(self.ob))
+        self.assertNotIn("no longer protects", self.doctor("claude"))
+        self.scan("--repo-role", f"{self.repo_b}=custom", tty=True)
+        self.assertIn(f"no longer protects {self.repo_b}", self.doctor("claude"))
 
     def test_properties_never_print_passwords(self):
         rc, out = quiet(ob_setup.cmd_properties, self.cfg, Namespace(set=["bbdd.password=s3cret"], apply=False))

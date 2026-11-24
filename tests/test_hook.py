@@ -170,6 +170,18 @@ class HookTest(unittest.TestCase):
         self.assertNotIn(".settings", ctx)
         self.assertEqual(self.context("post", self.payload("post-Bash")), "")  # reported once
 
+    def test_guard_drop_reported(self):
+        # a role change that slipped past ob_scan's terminal check (a pseudo-terminal) still shows up
+        self.context("session", self.payload("session-SessionStart"))
+        self.assertNotIn(str(self.repo_b), self.context("post", self.payload("post-Bash")))
+        self.scan("--repo-role", f"{self.repo_b}=custom", tty=True)
+        ctx = self.context("post", self.payload("post-Bash"))
+        self.assertIn(f"no longer protects {self.repo_b}", ctx)
+        self.assertEqual(self.context("post", self.payload("post-Bash")), "")  # told once
+        _, out, _ = self.run_hook("session", self.ag("session-SessionStart"), agent="antigravity")
+        self.assertIn(str(self.repo_b), out)  # Antigravity drops PostToolUse context: it hears at session start
+        self.assertNotIn(str(self.repo_b), self.context("session", self.payload("session-SessionStart")))  # new baseline
+
     # ---- project discovery, fail-safe, stamps
     def test_outside_instance_noop(self):
         other = self.t / "elsewhere"
@@ -249,6 +261,11 @@ class HookTest(unittest.TestCase):
         stamp = json.loads((self.kit / "run/hook-stamp-claude.json").read_text())
         self.assertIn("pre:Edit", stamp)
         self.assertIn("session:", stamp)
+        self.assertEqual(stamp["config_hash"], hashlib.sha256(hook_file.read_bytes()).hexdigest())
+        hook_file.write_text('{"hooks": {"x": []}}')  # config changed: earlier events no longer count
+        self.run_hook("session", self.payload("session-SessionStart"))
+        stamp = json.loads((self.kit / "run/hook-stamp-claude.json").read_text())
+        self.assertEqual(sorted(stamp), ["config_hash", "session:"])
         self.assertEqual(stamp["config_hash"], hashlib.sha256(hook_file.read_bytes()).hexdigest())
 
     def test_is_preapproved_smuggling(self):

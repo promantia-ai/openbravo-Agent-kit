@@ -145,6 +145,41 @@ def save_baseline(project, lines):
     baseline_file(project).write_text(json.dumps(sorted(set(lines)), indent=1))
 
 
+def guard_paths(project):
+    return sorted({e["path"] for e in guard_bash.load_json(Path(project) / KIT / "guard.json", [])
+                   if isinstance(e, dict) and isinstance(e.get("path"), str)})
+
+
+def guard_baseline_file(project):
+    return Path(project) / KIT / "run/guard-baseline.json"
+
+
+def guard_baseline(project):
+    """{"paths": guarded at session start, "reported": drops already told after a shell command}."""
+    b = guard_bash.load_json(guard_baseline_file(project), {})
+    return b if isinstance(b, dict) else {}
+
+
+def guard_drops(project) -> list[str]:
+    """Paths guard.json protected at session start and no longer does (none before the first session)."""
+    now_ = set(guard_paths(project))
+    return [p for p in guard_baseline(project).get("paths", []) if p not in now_]
+
+
+def save_guard_baseline(project, paths, reported=()):
+    guard_baseline_file(project).parent.mkdir(parents=True, exist_ok=True)
+    guard_baseline_file(project).write_text(json.dumps({"paths": sorted(set(paths)), "reported": sorted(set(reported))},
+                                                       indent=1))
+
+
+def guard_note(drops):
+    if not drops:
+        return ""
+    shown = ", ".join(drops[:10]) + (f" and {len(drops) - 10} more" if len(drops) > 10 else "")
+    return (f"The kit's guard no longer protects {shown} (guard.json changed since the session started). Tell the user: "
+            "only they may widen what the agent can edit, by running ob_scan.py in their own terminal.")
+
+
 def core_note(changes):
     if not changes:
         return ""
@@ -184,13 +219,17 @@ def evaluate(ev: Event, agent: str) -> Verdict:
         msgs = [ob_sync.handle(p, cfg) for p in ev.paths] if cfg.get("openbravo_root") else []
         return Verdict("allow", context=" ".join(m for m in msgs if m))
     if ev.kind == "post_shell":
-        changes = core_changes(ev.project)
+        changes, b = core_changes(ev.project), guard_baseline(ev.project)
         if changes:  # report each change once
             save_baseline(ev.project, guard_bash.load_json(baseline_file(ev.project), []) + changes)
-        return Verdict("allow", context=core_note(changes))
+        drops = [p for p in guard_drops(ev.project) if p not in b.get("reported", [])]
+        if drops:  # once per session here; session start and the doctor still list every drop
+            save_guard_baseline(ev.project, b.get("paths", []), b.get("reported", []) + drops)
+        return Verdict("allow", context=" ".join(n for n in (core_note(changes), guard_note(drops)) if n))
     if ev.kind == "session":
-        changes = core_changes(ev.project)
+        changes, drops = core_changes(ev.project), guard_drops(ev.project)
         save_baseline(ev.project, core_status(ev.project))
+        save_guard_baseline(ev.project, guard_paths(ev.project))
         try:
             reminder = ob_status.reminder(ev.project)
         except Exception as e:  # noqa: BLE001  the notes below must still reach the model
@@ -202,7 +241,7 @@ def evaluate(ev: Event, agent: str) -> Verdict:
         if n:
             parts.append(f"The Openbravo kit's hook logged {n} problem(s) in {KIT}/run/hook-errors.log: tell the user "
                          "and show its last lines.")
-        parts.append(core_note(changes))
+        parts += [core_note(changes), guard_note(drops)]
         return Verdict("allow", context=" ".join(p for p in parts if p), message=reminder)
     return Verdict("allow")
 
@@ -393,10 +432,13 @@ ADAPTERS: dict[str, tuple[Callable[[dict, str], Event], Callable[[Verdict, Event
 # ------------------------------------------------------------------ entry point
 def stamp(ev, agent, event):
     f = ev.project / KIT / f"run/hook-stamp-{agent}.json"
-    data = guard_bash.load_json(f, {})
-    data[f"{event}:{ev.tool}"] = now()
     hook = ev.project / HOOK_FILES.get(agent, "-")
-    data["config_hash"] = hashlib.sha256(hook.read_bytes()).hexdigest() if hook.is_file() else ""
+    cur = hashlib.sha256(hook.read_bytes()).hexdigest() if hook.is_file() else ""
+    data = guard_bash.load_json(f, {})
+    if not isinstance(data, dict) or data.get("config_hash") != cur:  # only events seen under this hook config count
+        data = {}
+    data[f"{event}:{ev.tool}"] = now()
+    data["config_hash"] = cur
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(data, indent=2))
 
