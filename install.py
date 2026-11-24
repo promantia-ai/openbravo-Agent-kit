@@ -87,7 +87,7 @@ def merge_settings(path, extra_dirs):
     path.write_text(json.dumps(s, indent=2) + "\n")
 
 
-def drop_legacy(path):
+def drop_legacy(path, shared=False):
     """Remove the hooks/permissions older kits wrote (v1: settings.json, v2: .claude/openbravo paths); returns True if changed.
     v1 also left them in the shared settings.json, where they would run every hook twice."""
     if not path.is_file():
@@ -96,8 +96,9 @@ def drop_legacy(path):
     before = json.dumps(s, sort_keys=True)
     old = set(LEGACY_COMMANDS)
     allow = s.get("permissions", {}).get("allow")
+    drop = LEGACY_ALLOW + (ALLOW if shared else [])  # the shared settings.json never holds kit entries
     if allow is not None:
-        allow[:] = [a for a in allow if a not in LEGACY_ALLOW]
+        allow[:] = [a for a in allow if a not in drop]
     for event, entries in list(s.get("hooks", {}).items()):
         for e in entries:
             e["hooks"] = [h for h in e.get("hooks", []) if h.get("command") not in old]
@@ -117,15 +118,17 @@ def migrate_v2(ws):
         old.rename(new)
         changed = True
     elif old.is_dir():
+        moved = False
         for f in sorted(p for p in old.rglob("*") if p.is_file()):
             t = new / f.relative_to(old)
             if not t.exists():
                 t.parent.mkdir(parents=True, exist_ok=True)
                 f.rename(t)
-                changed = True
-        print(f"NOTE: {old} left in place (both kit folders existed); files missing from {new} were moved. Delete it once checked.")
+                changed = moved = True
+        if moved:
+            print(f"NOTE: {old} left in place (both kit folders existed); files missing from {new} were moved. Delete it once checked.")
     for name in ("settings.json", "settings.local.json"):
-        changed |= drop_legacy(ws / ".claude" / name)
+        changed |= drop_legacy(ws / ".claude" / name, shared=name == "settings.json")
     cl = ws / "CLAUDE.local.md"
     if cl.is_file() and OLD_IMPORT_LINE in cl.read_text():
         lines = [l for l in cl.read_text().splitlines() if l.strip() != OLD_IMPORT_LINE]
@@ -208,10 +211,11 @@ def main():
     claude_local = ws / "CLAUDE.local.md"
     shared = (ws / "CLAUDE.md").read_text() if (ws / "CLAUDE.md").is_file() else ""
     text = claude_local.read_text() if claude_local.is_file() else ""
-    if IMPORT_LINE not in text and OLD_IMPORT_LINE not in shared and IMPORT_LINE not in shared:
+    if IMPORT_LINE not in text and IMPORT_LINE not in shared:
         claude_local.write_text(text + ("\n" if text and not text.endswith("\n") else "") + IMPORT_LINE + "\n")
-    elif OLD_IMPORT_LINE in shared or IMPORT_LINE in shared:
-        print(f"NOTE: CLAUDE.md already imports the rules (v1 install). Move that line to CLAUDE.local.md if CLAUDE.md is shared.")
+    if OLD_IMPORT_LINE in shared:
+        print(f"NOTE: CLAUDE.md still has the old line {OLD_IMPORT_LINE} (v1 install); the path is dead now, remove it "
+              "(left untouched because CLAUDE.md may be shared).")
 
     excl = git_exclude(ws)
     if excl:

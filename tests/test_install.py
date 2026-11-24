@@ -95,8 +95,9 @@ class InstallTest(unittest.TestCase):
         s = json.loads((self.ob / ".claude/settings.json").read_text())
         self.assertEqual(s["permissions"]["allow"], ["Bash(npm test)"])
         self.assertEqual(s["hooks"]["PreToolUse"], [shared["hooks"]["PreToolUse"][1]])
-        self.assertIn("CLAUDE.md already imports", out)
-        self.assertFalse((self.ob / "CLAUDE.local.md").exists())  # no double import
+        self.assertIn("old line", out)
+        self.assertEqual((self.ob / "CLAUDE.md").read_text(), "team notes\n@.claude/openbravo/rules.md\n")
+        self.assertEqual((self.ob / "CLAUDE.local.md").read_text().count("@.openbravo-kit/rules.md"), 1)
 
     def test_architecture_block_keeps_notes(self):
         self.install()
@@ -180,6 +181,16 @@ class InstallTest(unittest.TestCase):
         self.assertTrue(install.drop_legacy(self.ob / ".claude/settings.json"))
         self.assertEqual(json.loads((self.ob / ".claude/settings.json").read_text()),
                          {"hooks": {}, "permissions": {"allow": []}})
+
+    def test_shared_settings_loses_current_allow(self):
+        (self.ob / ".claude").mkdir()
+        (self.ob / ".claude/settings.json").write_text(json.dumps(
+            {"permissions": {"allow": ["Bash(ant smartbuild:*)", "Bash(ant compile.web:*)", "Bash(ant compile.development:*)", "Bash(mine)"]}}))
+        self.install()
+        shared = json.loads((self.ob / ".claude/settings.json").read_text())
+        self.assertEqual(shared["permissions"]["allow"], ["Bash(mine)"])
+        local = json.loads((self.ob / ".claude/settings.local.json").read_text())
+        self.assertIn("Bash(ant smartbuild:*)", local["permissions"]["allow"])
 
     def test_architecture_md_inside_instance(self):
         self.install()
