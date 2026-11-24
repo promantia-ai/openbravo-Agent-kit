@@ -211,6 +211,8 @@ def cmd_check(cfg, a):
         if mode == "eclipse" and not rt.get("live_webapp"):
             probs.append("server_mode is eclipse but Eclipse's webapp copy is unknown: start the server in Eclipse once, "
                          "then `ob_eclipse.py verify`")
+        if rt.get("live_webapp_foreign"):
+            probs.append(ob_deploy.foreign_webapp(rt))
         if not rt.get("live_webapp_exists") and mode == "standalone":
             probs.append(f"Webapp {rt.get('live_webapp')} is not deployed yet: a successful `ob_deploy.py ant smartbuild` creates it.")
         if rt.get("other_tomcats"):

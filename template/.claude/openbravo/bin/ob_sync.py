@@ -23,7 +23,9 @@ def handle(path, cfg):
                 if not copied:
                     return f"{pkg}/{rel} not synced: WebContent/web is missing (run a first build)."
                 live = any(not c.startswith(str(Path(cfg["openbravo_root"], "WebContent"))) for c in copied)
-                where = "WebContent and the live webapp" if live else "WebContent only (no live webapp found)"
+                where = ("WebContent and the live webapp" if live else
+                         f"WebContent only (the live webapp belongs to another instance, {rt['live_webapp_foreign']})"
+                         if rt.get("live_webapp_foreign") else "WebContent only (no live webapp found)")
                 if (cfg.get("instance") or {}).get("deploy_mode") == "war":
                     return f"Synced {rel} to {where}, but deploy.mode=war: run /ob-deploy to rebuild the war."
                 if pkg in (cfg.get("in_development") or []):

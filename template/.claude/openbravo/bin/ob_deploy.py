@@ -54,6 +54,14 @@ def ant_env(cfg):
     return env
 
 
+def foreign_webapp(rt):
+    """Refusal text when this instance's Tomcat context holds another instance's deployed copy, else None."""
+    other = rt.get("live_webapp_foreign")
+    return other and (f"The webapp {rt.get('live_webapp')} was deployed from another instance ({other}), so building, "
+                      "deploying or restarting from here would replace or stop it. Give this instance its own context.name "
+                      "in config/Openbravo.properties or its own Tomcat; if you really want this, run it yourself in your terminal.")
+
+
 def live_runtime(cfg):
     """Re-detect the running Tomcat (it may have started since the last scan); fall back to config."""
     if not cfg.get("instance"):
@@ -111,7 +119,7 @@ def web_targets(cfg, rel, runtime):
     plus the same file in the live webapp. A pair only counts when its root folder already exists."""
     sub = Path(*Path(rel).parts[1:])  # <x>/<rest>
     roots = [Path(cfg["openbravo_root"], "WebContent/web")]
-    if runtime.get("live_webapp"):
+    if runtime.get("live_webapp") and not runtime.get("live_webapp_foreign"):
         roots.append(Path(runtime["live_webapp"], "web"))
     return [(r, r / sub) for r in roots]
 
@@ -206,7 +214,7 @@ def cmd_sync_web(cfg, a):
     for c in changed_files(cfg, cfg.get("last_deploy", 0)):
         if c["kind"] == "web":
             n += bool(sync_one(cfg, c["real"], c["rel"], rt))
-    print(f"Copied {n} web file(s) into WebContent/web" + (" and the live webapp." if rt.get("live_webapp_exists") else
+    print(f"Copied {n} web file(s) into WebContent/web" + (" and the live webapp." if rt.get("live_webapp_exists") and not rt.get("live_webapp_foreign") else
           " (no live webapp found; run a build first)."))
     return 0
 
@@ -232,6 +240,10 @@ def cmd_ant(cfg, a):
     log = run / f"ant-{time.strftime('%Y%m%d-%H%M%S')}.log"
     for stale in sorted(run.glob("ant-*.log"))[:-(KEEP_LOGS - 1)]:  # keep the newest KEEP_LOGS, this one included
         stale.unlink()
+    stop = foreign_webapp(live_runtime(cfg))
+    if stop:
+        print(stop)
+        return 3
     env = ant_env(cfg)
     print(f"ant {' '.join(a.args)}  (JAVA_HOME={env.get('JAVA_HOME')}, CATALINA_BASE={env.get('CATALINA_BASE') or env.get('CATALINA_HOME')})")
     with open(log, "w") as fh:
@@ -331,6 +343,9 @@ def cmd_tomcat(cfg, a):
             return cmd_tomcat(dict(cfg, server_mode="standalone"), a)
         print("server_mode is eclipse: start/stop/restart the server from Eclipse's Servers view; Claude does not touch it. "
               "To let Claude run Tomcat instead: `ob_deploy.py mode standalone`.")
+        return 3
+    if a.action in ("start", "stop", "restart") and foreign_webapp(rt):
+        print(foreign_webapp(rt))
         return 3
     if a.action in ("start", "restart") and rt.get("eclipse_server_running"):
         print("Eclipse's server is running this webapp (same ports). Stop it in Eclipse first, or switch with "
