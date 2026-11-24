@@ -7,7 +7,7 @@ description: Turn an Openbravo requirement or bug into a change that lives in a 
 
 Read `.openbravo-kit/extension-guide.md` first. If `.openbravo-kit/module-map.md` is missing, run the ob-map skill (`/ob-map`, in Codex `$ob-map`).
 Use "Project context" in `docs/ob/architecture.md` (branch and ticket conventions, test setup, terms); if it is
-empty, suggest `/ob-start` once and go on.
+empty, suggest the ob-start skill (`/ob-start`, in Codex `$ob-start`) once and go on.
 Work notes live in `docs/ob/changes/<ticket>-<slug>/` (local to this developer, never committed). Ticket id is optional;
 use a short slug otherwise. If the folder already exists, read `plan.md` / `implementation.md` there first and continue.
 

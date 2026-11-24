@@ -168,7 +168,7 @@ def cmd_check(cfg, a):
     ob = cfg.get("openbravo_root")
     probs, ok = [], []
     if not ob or not ob_instance.is_ob_root(ob):
-        print("No Openbravo instance configured (need a folder with src-core/ and build.xml). Run install.py / ob_scan.py --openbravo <dir> (changing the Openbravo root needs the developer at a real terminal: show the line and let them run it).")
+        print("No Openbravo instance configured (need a folder with src-core/ and build.xml). Run install.py / ob_scan.py --openbravo <dir> (adding or changing an Openbravo root, custom root or other folder needs the developer at a real terminal: show the line and let them run it).")
         return 2
     t = cfg.get("tomcat") or {}
     inst = ob_instance.instance_settings(ob)
@@ -199,7 +199,7 @@ def cmd_check(cfg, a):
     # Tomcat
     home, base = t.get("catalina_home"), t.get("catalina_base")
     if not home or not Path(home, "bin/catalina.sh").is_file():
-        probs.append(f"Tomcat: not found at {home}. Run: ob_scan.py --catalina-home <dir> (the developer runs it in their own terminal; show the line if the scanner refuses)")
+        probs.append(f"Tomcat: not found at {home}. Run: ob_scan.py --catalina-home <dir> (changing the Tomcat home or base needs the developer at a real terminal: show the line if the scanner refuses and let them run it)")
     else:
         ok.append(f"Tomcat: {home} ({tomcat_version(home) or '?'}), base {base}, http port {ob_deploy.http_port(base)}")
         for var, val in (("CATALINA_HOME", os.environ.get("CATALINA_HOME")), ("CATALINA_BASE", os.environ.get("CATALINA_BASE"))):
@@ -253,7 +253,7 @@ def cmd_check(cfg, a):
         probs.append(f"Broken links in modules/: {', '.join(broken)}")
     unconf = [p for p, r in (cfg.get("repos") or {}).items() if not r.get("confirmed")]
     if unconf:
-        probs.append(f"{len(unconf)} repo(s) with unconfirmed role (read-only until confirmed via /ob-map)")
+        probs.append(f"{len(unconf)} repo(s) with unconfirmed role (read-only until confirmed via /ob-map, Codex: $ob-map)")
     ok.append(f"modules/: {len(entries)} entries, {sum(e['is_link'] for e in entries)} links")
     states = []
     for p, r in sorted((cfg.get("repos") or {}).items()):
@@ -460,7 +460,7 @@ def cmd_link(cfg, a):
           (f"; created {made}, repaired {repaired} link(s)." if a.apply
            else ("; dry run, add --apply to create/repair the links." if counts["create"] or counts["repair"] else "")))
     if made or repaired:
-        print("Next: rescan (`python3 .openbravo-kit/bin/ob_scan.py`) and confirm new repo roles (/ob-map). New modules exist "
+        print("Next: rescan (`python3 .openbravo-kit/bin/ob_scan.py`) and confirm new repo roles (/ob-map, Codex: $ob-map). New modules exist "
               "in the DB only after `python3 .openbravo-kit/bin/ob_deploy.py ant smartbuild -Dlocal=no` (asks first).")
     return 0
 
@@ -640,7 +640,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     cfg = ob_deploy.load_cfg()
     if not cfg.get("openbravo_root"):
-        print("No openbravo_root in .openbravo-kit/config.json; run install.py or ob_scan.py --openbravo <dir> first (the developer runs it in their own terminal).")
+        print("No openbravo_root in .openbravo-kit/config.json; run install.py or ob_scan.py --openbravo <dir> first (adding an Openbravo root, custom root or other folder needs the developer at a real terminal: show the line and let them run it).")
         return 2
     return {"check": cmd_check, "link": cmd_link, "export": cmd_export, "properties": cmd_properties,
             "templates": cmd_templates, "pgpass": cmd_pgpass, "commands": cmd_commands}[a.cmd](cfg, a)

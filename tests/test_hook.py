@@ -149,7 +149,7 @@ class HookTest(unittest.TestCase):
     def test_claude_session_reminder_and_errors(self):
         code, out, _ = self.run_hook("session", self.payload("session-SessionStart"))
         out = json.loads(out)
-        self.assertRegex(out["systemMessage"], r"^Openbravo setup not finished: .*\. Run /ob-start to continue\.$")
+        self.assertRegex(out["systemMessage"], r"^Openbravo setup not finished: .*\. Run /ob-start \(Codex: \$ob-start\) to continue\.$")
         ctx = out["hookSpecificOutput"]["additionalContext"]
         self.assertTrue(ctx.startswith(out["systemMessage"] + " Mention this to the user in your first reply and offer "
                                        "to run /ob-start."), ctx)

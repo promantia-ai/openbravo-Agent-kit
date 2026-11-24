@@ -6,7 +6,7 @@ description: Optional Eclipse setup for an Openbravo instance - pick a compatibl
 # Eclipse helper (optional; the agent runs Tomcat fine without it)
 
 Commands: `python3 .openbravo-kit/bin/ob_eclipse.py <cmd>` from the instance root. The developer's guide is
-`.openbravo-kit/eclipse-guide.md`: read it first, follow its order, and point the user to it. the agent never writes
+`.openbravo-kit/eclipse-guide.md`: read it first, follow its order, and point the user to it. The agent never writes
 Eclipse `.metadata`.
 
 0. **Why and which version.** If the user has not chosen Eclipse yet, say in two lines what it adds (navigation,

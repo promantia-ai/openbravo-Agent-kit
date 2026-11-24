@@ -29,7 +29,7 @@ Follow the ob-map skill (`/ob-map`, in Codex `$ob-map`) (scan, confirm repo role
 areas and every role marked "(inferred)" and ask them to correct those in one pass. Their answers replace the guesses.
 
 ## 4. Environment
-Follow the `/ob-setup` skill, step 1 (doctor). One problem at a time, fix only with the user's agreement. Also point out:
+Follow the ob-setup skill (`/ob-setup`, in Codex `$ob-setup`), step 1 (doctor). One problem at a time, fix only with the user's agreement. Also point out:
 - Custom repos far behind their default branch, or on another ticket's branch: the user decides whether to switch.
 - No module In Development: export.database and instant JS reloads need the module being changed In Development
   (set in the Module window of the backoffice). Note it now; it matters for the first change, not for setup.
@@ -37,7 +37,7 @@ Follow the `/ob-setup` skill, step 1 (doctor). One problem at a time, fix only w
 ## 5. First build and start
 Check `server_mode` (`ob_deploy.py mode`). If install could not ask, ask the user now: **standalone** (the agent runs Tomcat;
 no Eclipse needed, any IDE can attach to port 8000) or **eclipse** (Eclipse's server runs it). Set it with
-`ob_deploy.py mode <choice>`. For eclipse, do the build below, then follow `/ob-eclipse` and let Eclipse start the server.
+`ob_deploy.py mode <choice>`. For eclipse, do the build below, then follow the ob-eclipse skill (`/ob-eclipse`, in Codex `$ob-eclipse`) and let Eclipse start the server.
 - No database yet: `/ob-setup` step 3 (`ob_setup.py commands`) and run its commands one by one.
 - Webapp missing or the last build failed: `python3 .openbravo-kit/bin/ob_deploy.py ant smartbuild`. If it fails,
   read the summary, run the doctor again (it diagnoses JDK and missing-class errors) and fix the cause before going on.

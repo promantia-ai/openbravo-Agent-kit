@@ -165,7 +165,7 @@ def plan(cfg, changes, runtime):
 
 def _restart_step(owner, me):
     if owner == "eclipse":
-        return "Restart the server in Eclipse (Servers view). the agent does not stop an Eclipse-owned Tomcat."
+        return "Restart the server in Eclipse (Servers view). The agent does not stop an Eclipse-owned Tomcat."
     return f"`{me} tomcat restart`  (then it waits for the login page)"
 
 
@@ -225,7 +225,7 @@ RX_ANT_ERR = re.compile(r"BUILD (FAILED|SUCCESSFUL)|\[javac\].*(error|ERROR)|^\s
 def cmd_ant(cfg, a):
     ob = cfg.get("openbravo_root")
     if not ob:
-        print("No openbravo_root in config.json; run /ob-map first.")
+        print("No openbravo_root in config.json; run /ob-map (Codex: $ob-map) first.")
         return 2
     run = HERE / "run"
     run.mkdir(exist_ok=True)

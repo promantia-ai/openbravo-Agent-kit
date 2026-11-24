@@ -59,7 +59,7 @@ def open_steps(kit, arch):
 def reminder(project):
     """One line for the user at session start, or "" when setup is complete."""
     todo = open_steps(Path(project) / ".openbravo-kit", Path(project) / "docs/ob/architecture.md")
-    return ("Openbravo setup not finished: " + "; ".join(todo) + ". Run /ob-start to continue.") if todo else ""
+    return ("Openbravo setup not finished: " + "; ".join(todo) + ". Run /ob-start (Codex: $ob-start) to continue.") if todo else ""
 
 
 def main(argv):
@@ -73,7 +73,7 @@ def main(argv):
         print("Setup marked done; sessions no longer show the /ob-start reminder unless something new is open.")
         return 0
     todo = open_steps(kit, project / "docs/ob/architecture.md")
-    print("\n".join(["Openbravo setup: still open"] + [f"  - {t}" for t in todo] + ["Run /ob-start to continue."])
+    print("\n".join(["Openbravo setup: still open"] + [f"  - {t}" for t in todo] + ["Run /ob-start (Codex: $ob-start) to continue."])
           if todo else "Openbravo setup: complete, nothing open.")
     return 0
 

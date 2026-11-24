@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Optional Eclipse helper. the agent never writes Eclipse workspace metadata (.metadata); it generates the two project
+"""Optional Eclipse helper. The agent never writes Eclipse workspace metadata (.metadata); it generates the two project
 files Openbravo ships templates for, and prints the UI steps.
 
   ob_eclipse.py check                       generated sources, .classpath / component vs modules/, runtime and JDK levels
@@ -460,7 +460,7 @@ STEPS = """Eclipse setup (the agent cannot click these; do them once). Full guid
     Prefer no Eclipse server? Keep `mode standalone` (the agent runs Tomcat) and attach Eclipse as a debugger instead:
     Run > Debug Configurations > Remote Java Application > localhost, port {jpda} (hot-swap of method bodies works too).
 JS changes: ob_sync copies them into the live webapp; Java method-body changes hot-swap in Debug; anything else: restart in Eclipse.
-After any ant build (/ob-deploy): F5 on the openbravo project so Eclipse sees the regenerated sources, then restart.
+After any ant build (/ob-deploy, Codex: $ob-deploy): F5 on the openbravo project so Eclipse sees the regenerated sources, then restart.
 After linking or adding modules: ant build first (their jars reach WEB-INF/lib only then), then `generate --apply`, then F5."""
 
 

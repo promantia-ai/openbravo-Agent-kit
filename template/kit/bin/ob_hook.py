@@ -235,7 +235,7 @@ def evaluate(ev: Event, agent: str) -> Verdict:
         except Exception as e:  # noqa: BLE001  the notes below must still reach the model
             reminder = ""
             log(ev.project, f"{agent} session: setup reminder failed: {e.__class__.__name__}: {e}")
-        parts = [reminder + " Mention this to the user in your first reply and offer to run /ob-start." if reminder else ""]
+        parts = [reminder + " Mention this to the user in your first reply and offer to run /ob-start (Codex: $ob-start)." if reminder else ""]
         errors = kit / "run/hook-errors.log"
         n = len(errors.read_text().splitlines()) if errors.is_file() else 0
         if n:
