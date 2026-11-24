@@ -38,7 +38,6 @@ _DB_ANT = [["ant", "update.database"], ["ant", "export.database"], ["ant", "smar
 # DB-changing commands an agent that can prompt (Codex rules) prompts for
 PROMPT_CMDS = _DB_ANT + [["python3", f"{KIT}/bin/ob_deploy.py"] + c for c in _DB_ANT]
 UNSAFE_CHARS = ("`", "$", "<(", ">(", "<", ">", "\n")
-ANT_UNSAFE = ("-f", "-file", "-buildfile", "-lib", "-propertyfile")
 REGISTRY = "~/.config/openbravo-kit/instances.json"  # JSON list of instance roots (install.py registers them)
 HOOK_FILES = {"claude": ".claude/settings.local.json", "codex": ".codex/hooks.json",
               "antigravity": ".agents/hooks.json"}  # hashed into the stamp: hooks not seen since a config change
@@ -75,6 +74,30 @@ def log(project, msg):
         f.write(f"{now()} {msg}\n")
 
 
+def log_unknown_once(project, tool, msg):
+    """Log a harmless unknown tool once per name (run/unknown-tools.json), not on every call."""
+    f = Path(project) / KIT / "run/unknown-tools.json"
+    seen = guard_bash.load_json(f, [])
+    seen = seen if isinstance(seen, list) else []
+    if tool in seen:
+        return
+    log(project, msg)
+    f.write_text(json.dumps(seen + [tool]))
+
+
+def new_errors(project, mark=False) -> list[str]:
+    """hook-errors.log lines added since the last session start; mark=True (session start) records the current end."""
+    run = Path(project) / KIT / "run"
+    f = run / "hook-errors.log"
+    lines = f.read_text(errors="replace").splitlines() if f.is_file() else []
+    seen = guard_bash.load_json(run / "hook-errors-seen.json", 0)
+    seen = seen if isinstance(seen, int) and 0 <= seen <= len(lines) else 0  # emptied or rotated: all are new
+    if mark:
+        run.mkdir(parents=True, exist_ok=True)
+        (run / "hook-errors-seen.json").write_text(str(len(lines)))
+    return lines[seen:]
+
+
 # ------------------------------------------------------------------ project, pre-approval, core changes
 def walk_up(p):
     real = Path(os.path.realpath(p))
@@ -105,16 +128,21 @@ def find_project(cwd: str, paths: list[str]) -> Path | None:
     return None
 
 
-def is_preapproved(cmd: str) -> bool:
-    """A single plain command starting with an ALLOW_CMDS entry: nothing that could smuggle a second command in."""
+def names_allowed(cmd: str) -> bool:
+    """Some token run starts like an ALLOW_CMDS entry (an agent's own allow rule may match that part)."""
+    tokens = guard_bash.tokenize(cmd)
+    return any(tokens[i:i + len(a)] == a for a in ALLOW_CMDS for i in range(len(tokens)))
+
+
+def is_preapproved(cmd: str, cwd: str) -> bool:
+    """A single plain command starting with an ALLOW_CMDS entry: nothing that could smuggle a second command in.
+    ant -f/-lib/... is caught by the check below (guard_bash.ANT_UNSAFE)."""
     if not cmd or any(c in cmd for c in UNSAFE_CHARS):
         return False
     tokens = guard_bash.tokenize(cmd)
     if any(set(t) <= set("();<>|&") for t in tokens) or not any(tokens[:len(a)] == a for a in ALLOW_CMDS):
         return False
-    if "ant" in tokens and any(t in ANT_UNSAFE for t in tokens):
-        return False
-    return not guard_bash.Checker(os.getcwd(), []).check(cmd)  # allowed heads only write via ant targets
+    return not guard_bash.Checker(cwd, []).check(cmd)  # allowed heads only write via ant targets
 
 
 def core_status(project):
@@ -189,6 +217,20 @@ def core_note(changes):
 
 
 # ------------------------------------------------------------------ decision
+def shell_verdict(ev: Event, kit: Path) -> Verdict:
+    reasons = guard_bash.decide_reasons(ev.command, ev.cwd, ev.project)  # before any pre-approval
+    approved = not reasons and is_preapproved(ev.command, ev.cwd)
+    if not reasons and not approved and names_allowed(ev.command):
+        # Claude's allow list and Codex's allow rules would run it silently: make them ask (Codex: deny)
+        reasons = [f"pre-approved command with extra arguments or shell syntax ({ev.command[:200]})"]
+    if reasons:
+        text = "Openbravo safety check: " + "; ".join(reasons)
+        if guard_bash.load_json(kit / "config.json", {}).get("bash_guard_mode") == "deny":
+            return Verdict("deny", text + ". If you really want this, run it yourself with `! <command>`.")
+        return Verdict("ask", text)
+    return Verdict("approve" if approved else "allow")
+
+
 def evaluate(ev: Event, agent: str) -> Verdict:
     kit = ev.project / KIT
     if ev.kind in ("edit", "unknown"):
@@ -203,22 +245,23 @@ def evaluate(ev: Event, agent: str) -> Verdict:
         if ev.kind == "edit" and not ev.paths:
             log(ev.project, f"{agent}: {ev.tool} without a file path")
         if ev.kind == "unknown" and (ev.paths or ev.command):
-            log(ev.project, f"{agent}: unknown tool {ev.tool} (paths {ev.paths}, command {ev.command[:200]!r})")
+            log_unknown_once(ev.project, ev.tool,
+                             f"{agent}: unknown tool {ev.tool} (paths {ev.paths}, command {ev.command[:200]!r})")
+        if ev.kind == "unknown" and ev.command:  # a shell-like tool the kit does not know: the same command check
+            v = shell_verdict(ev, kit)
+            if v.decision in ("ask", "deny"):
+                return v
         return Verdict("allow")
     if ev.kind == "shell":
-        reasons = guard_bash.decide_reasons(ev.command, ev.cwd, ev.project)  # before any pre-approval
-        if reasons:
-            text = "Openbravo safety check: " + "; ".join(reasons)
-            if guard_bash.load_json(kit / "config.json", {}).get("bash_guard_mode") == "deny":
-                return Verdict("deny", text + ". If you really want this, run it yourself with `! <command>`.")
-            return Verdict("ask", text)
-        return Verdict("approve" if is_preapproved(ev.command) else "allow")
+        return shell_verdict(ev, kit)
     if ev.kind == "post_edit":
         ob_deploy.HERE = kit  # the instance found, which may not be the kit this script runs from
         cfg = ob_deploy.load_cfg()
         msgs = [ob_sync.handle(p, cfg) for p in ev.paths] if cfg.get("openbravo_root") else []
         return Verdict("allow", context=" ".join(m for m in msgs if m))
     if ev.kind == "post_shell":
+        if agent == "antigravity":  # its PostToolUse shows no context: leave them for session start and the doctor
+            return Verdict("allow")
         changes, b = core_changes(ev.project), guard_baseline(ev.project)
         if changes:  # report each change once
             save_baseline(ev.project, guard_bash.load_json(baseline_file(ev.project), []) + changes)
@@ -236,8 +279,7 @@ def evaluate(ev: Event, agent: str) -> Verdict:
             reminder = ""
             log(ev.project, f"{agent} session: setup reminder failed: {e.__class__.__name__}: {e}")
         parts = [reminder + " Mention this to the user in your first reply and offer to run /ob-start." if reminder else ""]
-        errors = kit / "run/hook-errors.log"
-        n = len(errors.read_text().splitlines()) if errors.is_file() else 0
+        n = len(new_errors(ev.project, mark=True))  # each problem is told once, at the next session start
         if n:
             parts.append(f"The Openbravo kit's hook logged {n} problem(s) in {KIT}/run/hook-errors.log: tell the user "
                          "and show its last lines.")
@@ -299,7 +341,7 @@ def claude_render(v: Verdict, ev: Event) -> tuple[str, int]:
         if ev.kind == "session" and v.message:
             out["systemMessage"] = v.message  # the user sees the reminder too, not only the model
         return (json.dumps(out) if out else ""), 0
-    if ev.kind == "shell" and v.decision in ("ask", "deny"):
+    if v.decision == "ask" or (ev.kind == "shell" and v.decision == "deny"):
         return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": v.decision,
                                                   "permissionDecisionReason": v.reason}}), 0
     if v.decision == "deny":
@@ -361,7 +403,7 @@ def codex_render(v: Verdict, ev: Event) -> tuple[str, int]:
         name = "SessionStart" if ev.kind == "session" else "PostToolUse"
         return (json.dumps({"hookSpecificOutput": {"hookEventName": name, "additionalContext": ctx}}) if ctx else ""), 0
     if v.decision == "ask":
-        if CODEX_PASSTHROUGH and ev.mode == "default" and prompt_rule_covers(ev.command):
+        if CODEX_PASSTHROUGH and ev.kind == "shell" and ev.mode == "default" and prompt_rule_covers(ev.command):
             return "", 0  # Codex's own rule prompts the user
         v = Verdict("deny", v.reason + ". If you really want this, run it yourself in your terminal.")
     if v.decision == "deny":
@@ -430,10 +472,35 @@ ADAPTERS: dict[str, tuple[Callable[[dict, str], Event], Callable[[Verdict, Event
 
 
 # ------------------------------------------------------------------ entry point
+def hook_config_hash(project, agent) -> str:
+    """Hash of the kit's own entries in the agent's hook file (with their group's matcher): the developer's entries
+    and the kit's other keys (Claude's additionalDirectories, rewritten by refresh) do not count."""
+    hook = Path(project) / HOOK_FILES.get(agent, "-")
+    try:
+        data = json.loads(hook.read_text())
+    except OSError:
+        return ""
+    except ValueError:
+        return hashlib.sha256(hook.read_bytes()).hexdigest()
+    found = []
+
+    def walk(v, matcher=None):
+        if isinstance(v, dict):
+            if f"/{KIT}/bin/ob_hook.py" in str(v.get("command", "")):
+                found.append([matcher, v])
+                return
+            for x in v.values():
+                walk(x, v.get("matcher", matcher))
+        elif isinstance(v, list):
+            for x in v:
+                walk(x, matcher)
+    walk(data)
+    return hashlib.sha256(json.dumps(found, sort_keys=True).encode()).hexdigest()
+
+
 def stamp(ev, agent, event):
     f = ev.project / KIT / f"run/hook-stamp-{agent}.json"
-    hook = ev.project / HOOK_FILES.get(agent, "-")
-    cur = hashlib.sha256(hook.read_bytes()).hexdigest() if hook.is_file() else ""
+    cur = hook_config_hash(ev.project, agent)
     data = guard_bash.load_json(f, {})
     if not isinstance(data, dict) or data.get("config_hash") != cur:  # only events seen under this hook config count
         data = {}

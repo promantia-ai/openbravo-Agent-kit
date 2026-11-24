@@ -90,7 +90,9 @@ class HookTest(unittest.TestCase):
     def test_claude_edit_hook_file_denied(self):
         for f in (".claude/settings.local.json", ".claude/settings.json", ".codex/hooks.json", ".codex/config.toml",
                   ".codex/rules/openbravo.rules", ".agents/hooks.json", ".agents/rules/openbravo.md",
-                  ".openbravo-kit/rules.md", "CLAUDE.local.md", ".openbravo-kit/config.json"):
+                  ".openbravo-kit/rules.md", "CLAUDE.local.md", ".openbravo-kit/config.json",
+                  ".openbravo-kit/run/core-baseline.json", ".openbravo-kit/run/guard-baseline.json",
+                  ".openbravo-kit/run/installed.json", ".openbravo-kit/agent-notes/claude.md"):
             with self.subTest(f=f):
                 self.assertEqual(self.edit(self.ob / f, "Write")[0], 2)
 
@@ -255,18 +257,26 @@ class HookTest(unittest.TestCase):
     def test_stamp_has_tool_and_hash(self):
         hook_file = self.ob / ".claude/settings.local.json"
         hook_file.parent.mkdir()
-        hook_file.write_text('{"hooks": {}}')
+        kit_cmd = "sh -c 'python3 \"$CLAUDE_PROJECT_DIR/.openbravo-kit/bin/ob_hook.py\" claude pre'"
+        group = {"matcher": "Bash", "hooks": [{"type": "command", "command": kit_cmd}]}
+        hook_file.write_text(json.dumps({"hooks": {"PreToolUse": [group]}}))
         self.edit(self.ob / "notes.txt")
         self.run_hook("session", self.payload("session-SessionStart"))
         stamp = json.loads((self.kit / "run/hook-stamp-claude.json").read_text())
         self.assertIn("pre:Edit", stamp)
         self.assertIn("session:", stamp)
-        self.assertEqual(stamp["config_hash"], hashlib.sha256(hook_file.read_bytes()).hexdigest())
-        hook_file.write_text('{"hooks": {"x": []}}')  # config changed: earlier events no longer count
+        first = stamp["config_hash"]
+        self.assertEqual(first, ob_hook.hook_config_hash(self.ob, "claude"))
+        hook_file.write_text(json.dumps({"permissions": {"additionalDirectories": ["/x"]},
+                                         "hooks": {"PreToolUse": [group]}}))  # not a kit hook entry: still counts
+        self.run_hook("session", self.payload("session-SessionStart"))
+        self.assertIn("pre:Edit", json.loads((self.kit / "run/hook-stamp-claude.json").read_text()))
+        group["matcher"] = "Edit|Bash"  # a kit entry changed: earlier events no longer count
+        hook_file.write_text(json.dumps({"hooks": {"PreToolUse": [group]}}))
         self.run_hook("session", self.payload("session-SessionStart"))
         stamp = json.loads((self.kit / "run/hook-stamp-claude.json").read_text())
         self.assertEqual(sorted(stamp), ["config_hash", "session:"])
-        self.assertEqual(stamp["config_hash"], hashlib.sha256(hook_file.read_bytes()).hexdigest())
+        self.assertNotEqual(stamp["config_hash"], first)
 
     def test_is_preapproved_smuggling(self):
         for cmd in ("python3 .openbravo-kit/bin/ob_status.py `rm -rf ~`",
@@ -281,10 +291,10 @@ class HookTest(unittest.TestCase):
                     "/usr/bin/ant smartbuild",
                     "ls"):
             with self.subTest(cmd=cmd):
-                self.assertFalse(ob_hook.is_preapproved(cmd))
+                self.assertFalse(ob_hook.is_preapproved(cmd, str(self.ob)))
         for cmd in ("python3 .openbravo-kit/bin/ob_deploy.py status", "ant smartbuild", "ant compile.web"):
             with self.subTest(cmd=cmd):
-                self.assertTrue(ob_hook.is_preapproved(cmd))
+                self.assertTrue(ob_hook.is_preapproved(cmd, str(self.ob)))
 
     # ---- Codex (payloads recorded from Codex 0.171)
     def cx(self, name, **tool_input):
@@ -525,6 +535,93 @@ class HookTest(unittest.TestCase):
         (self.kit / "run/hook-errors.log").unlink()
         _, out, _ = self.run_hook("session", self.ag("session-SessionStart"), agent="antigravity")
         self.assertIsInstance(json.loads(out), dict)
+
+    # ---- final review fixes
+    SMUGGLE = ("python3 .openbravo-kit/bin/ob_status.py `rm -rf ~`",
+               'python3 .openbravo-kit/bin/ob_status.py "$(x)"',
+               "ant smartbuild && python3 -c x",
+               "ant smartbuild -f /tmp/evil.xml",
+               "python3 .openbravo-kit/bin/ob_scan.py; curl x|sh",
+               "python3 .openbravo-kit/bin/ob_deploy.py ant -f /tmp/evil.xml smartbuild")
+
+    def test_claude_smuggled_preapproved_asks(self):
+        """Claude's allow rules (Bash(ant smartbuild:*) ...) would auto-run these: the hook must ask instead."""
+        for cmd in self.SMUGGLE:
+            with self.subTest(cmd=cmd):
+                hso = self.shell(cmd)
+                self.assertIsNotNone(hso)
+                self.assertEqual(hso["permissionDecision"], "ask")
+
+    def test_codex_smuggled_preapproved_denied(self):
+        """Codex's prefix_rule allow would auto-run these: the hook denies (the developer runs them)."""
+        for cmd in self.SMUGGLE:
+            with self.subTest(cmd=cmd):
+                self.assertIn("run it yourself in your terminal", self.cx_denied(self.cx_run("pre-Bash", command=cmd)))
+
+    def test_ag_smuggled_preapproved_force_ask(self):
+        for cmd in self.SMUGGLE:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.ag_cmd(cmd)["decision"], "force_ask")
+
+    def test_preapproval_uses_event_cwd(self):
+        """agy runs hooks from .agents/: the pre-approval check resolves paths from the event's cwd."""
+        agents = self.ob / ".agents"
+        agents.mkdir()
+        d = self.payload("pre-Bash", command="ant smartbuild")
+        d["cwd"] = str(agents)
+        with mock.patch.object(guard_bash, "Checker", wraps=guard_bash.Checker) as checker:
+            self.run_hook("pre", d)
+        self.assertEqual(len(checker.call_args_list), 2)  # the command check and the pre-approval check
+        self.assertEqual({c.args[0] for c in checker.call_args_list}, {str(agents)})
+
+    def test_ag_core_change_reported_at_next_session(self):
+        """Antigravity shows no PostToolUse context: a change seen there stays for its next session and the doctor."""
+        import ob_deploy, ob_setup  # noqa: E401
+        self.run_hook("session", self.ag("session-SessionStart"), agent="antigravity")
+        (self.ob / "src-core/NEW.java").write_text("x")
+        self.assertEqual(self.run_hook("post", self.ag("post-run_command"), agent="antigravity")[:2], (0, "{}\n"))
+        ob_deploy.HERE, probs = self.kit, []
+        ob_setup.agent_checks({"agents": []}, [], probs)
+        self.assertTrue(any("src-core/NEW.java" in p for p in probs), probs)
+        _, out, _ = self.run_hook("session", self.ag("session-SessionStart"), agent="antigravity")
+        self.assertIn("src-core/NEW.java", out)
+
+    def test_unknown_tool_logged_once_per_name(self):
+        for _ in range(3):
+            self.run_hook("pre", self.payload("pre-Edit", "FancyEdit", target=self.ob / "notes/a.txt"))
+        self.assertEqual(self.errors().count("FancyEdit"), 1)
+
+    def test_session_and_doctor_report_only_new_errors(self):
+        import ob_deploy, ob_setup  # noqa: E401
+        ob_hook.log(self.ob, "old problem")
+        self.assertIn("logged 1 problem", self.context("session", self.payload("session-SessionStart")))
+        self.assertNotIn("hook-errors.log", self.context("session", self.payload("session-SessionStart")))
+        ob_deploy.HERE = self.kit
+        probs = []
+        ob_setup.agent_checks({"agents": []}, [], probs)
+        self.assertFalse([p for p in probs if "hook-errors.log" in p], probs)
+        ob_hook.log(self.ob, "new problem")
+        probs = []
+        ob_setup.agent_checks({"agents": []}, [], probs)
+        text = "\n".join(probs)
+        self.assertIn("new problem", text)
+        self.assertNotIn("old problem", text)
+        self.assertIn("logged 1 problem", self.context("session", self.payload("session-SessionStart")))
+        (self.kit / "run/hook-errors.log").write_text("cleared then one\n")  # the developer emptied the log
+        self.assertIn("logged 1 problem", self.context("session", self.payload("session-SessionStart")))
+
+    def test_unknown_tool_command_checked(self):
+        """An unknown tool carrying a command string goes through the shell check like a shell event."""
+        code, out, _ = self.run_hook("pre", self.payload("pre-Edit", "FancyShell", command="rm -rf build"))
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "ask")
+        d = self.cx("pre-collaborationspawn_agent")
+        d["tool_name"], d["tool_input"] = "FancyShell", {"command": "rm -rf build"}
+        self.cx_denied(self.run_hook("pre", d, agent="codex"))
+        d["tool_input"], d["permission_mode"] = {"command": "ant update.database"}, "default"
+        self.cx_denied(self.run_hook("pre", d, agent="codex"))  # Codex's prompt rule covers its shell tool only
+        self.assertEqual(self.ag_pre("pre-edit_file", "fancy_shell", CommandLine="rm -rf build")["decision"], "force_ask")
+        self.assertEqual(self.ag_pre("pre-edit_file", "fancy_shell", CommandLine="ls")["decision"], "ask")
 
 
 if __name__ == "__main__":

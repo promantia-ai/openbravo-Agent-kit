@@ -19,7 +19,6 @@ Anything that replaces or deletes (repointing a link, dropping a DB, update.data
 the agent to run through Bash, where the safety hook asks the user.
 """
 import argparse
-import hashlib
 import os
 import re
 import shutil
@@ -290,9 +289,7 @@ def agent_checks(cfg, ok, probs):
             probs.append(f"{agent}: the kit's hook entries are missing from {rel} ({', '.join(missing)}), so its guards "
                          "are off. Rerun install.py from your terminal.")
         stamp = guard_bash.load_json(kit / f"run/hook-stamp-{agent}.json", {})
-        hook = ws / rel
-        cur = hashlib.sha256(hook.read_bytes()).hexdigest() if hook.is_file() else ""
-        if (stamp.get("config_hash") != cur or not any(k.startswith("pre:") for k in stamp)
+        if (stamp.get("config_hash") != ob_hook.hook_config_hash(ws, agent) or not any(k.startswith("pre:") for k in stamp)
                 or not any(k.startswith("session:") for k in stamp)):
             probs.append(f"hooks have not fired for {agent} since the hook config changed (no session start and tool "
                          f"call seen): {HOOK_FIX[agent]}, then start a session and run one command.")
@@ -302,11 +299,14 @@ def agent_checks(cfg, ok, probs):
             ok.append("antigravity: the doctor cannot read Antigravity's permission settings; check these entries are in "
                       "the app settings (plus localhost network access):\n    "
                       + "\n    ".join(ob_agents.antigravity_entries(ws, cfg)))
-    errors = kit / "run/hook-errors.log"
-    lines = errors.read_text(errors="replace").splitlines() if errors.is_file() else []
+    lines = ob_hook.new_errors(ws)  # earlier ones were told at the last session start
     if lines:
-        probs.append(f"{kit.name}/run/hook-errors.log has {len(lines)} line(s); the last ones:\n      "
-                     + "\n      ".join(lines[-3:]))
+        probs.append(f"{kit.name}/run/hook-errors.log has {len(lines)} new line(s) since the last session start; the last "
+                     "ones:\n      " + "\n      ".join(lines[-3:]))
+    ob = cfg.get("openbravo_root") or str(ws)
+    if run(["git", "-C", ob, "rev-parse", "--git-dir"])[0] != 0:
+        probs.append(f"{ob} is not a git repository, so core-change detection is off: the kit cannot report core files "
+                     "changed outside its guards (Codex relies on it). Put the Openbravo root under git to turn it on.")
     changes = ob_hook.core_changes(ws)  # since the last session start
     if changes:
         probs.append(ob_hook.core_note(changes))

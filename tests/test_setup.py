@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -308,12 +309,34 @@ class SetupTest(unittest.TestCase):
         self.fire("codex", "pre")
         self.assertNotIn(stale, self.doctor("codex"))
         f = self.ob / ".codex/hooks.json"
-        f.write_text(f.read_text() + "\n")  # config changed after the last stamp: Codex wants a new /hooks approval
+        hooks = json.loads(f.read_text())
+        hooks["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": "echo mine"}]}]
+        f.write_text(json.dumps(hooks))  # the developer's own hook: the kit's entries are unchanged
+        self.assertNotIn(stale, self.doctor("codex"))
+        hooks["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 9
+        f.write_text(json.dumps(hooks))  # a kit entry changed after the last stamp: Codex wants a new /hooks approval
         self.assertIn(stale, self.doctor("codex"))
         self.fire("codex", "session")  # a session start alone does not show the tool hooks fire again
         self.assertIn(stale, self.doctor("codex"))
         self.fire("codex", "pre")
         self.assertNotIn(stale, self.doctor("codex"))
+
+    def test_doctor_still_firing_after_refresh(self):
+        """refresh rewrites Claude's additionalDirectories; the kit's hook entries (and so the stamp) are unchanged."""
+        self.install("claude")
+        self.fire("claude", "pre", "session")
+        self.assertIn("claude: hooks in place and firing", self.doctor("claude"))
+        extra = self.t / "elsewhere"
+        extra.mkdir()
+        self.cfg["custom_roots"] = [str(extra)]
+        self.assertEqual(ob_agents.refresh(self.ob, self.cfg), [])
+        self.assertIn(str(extra), (self.ob / ".claude/settings.local.json").read_text())
+        self.assertIn("claude: hooks in place and firing", self.doctor("claude"))
+
+    def test_doctor_no_git_core_detection_off(self):
+        self.assertNotIn("core-change detection is off", self.doctor("claude"))
+        shutil.rmtree(self.ob / ".git")
+        self.assertIn("core-change detection is off", self.doctor("claude"))
 
     def test_doctor_antigravity_paths(self):
         self.cfg["tomcat"] = {"catalina_base": str(self.t / "tomcat")}

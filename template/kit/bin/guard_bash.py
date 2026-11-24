@@ -23,6 +23,7 @@ REDIRECTS = {">", ">>", "&>", "&>>", ">|"}
 PREFIXES = {"sudo", "env", "nice", "nohup", "time", "command", "exec", "stdbuf", "timeout", "builtin"}
 PREFIX_ARG_OPTS = {"sudo": {"-u", "-g", "-C", "-h"}, "nice": {"-n"}, "timeout": {"-s", "-k"}}
 ASSIGN = re.compile(r"^[A-Za-z_]\w*=")
+ANT_UNSAFE = ("-f", "-file", "-buildfile", "-lib", "-propertyfile")  # another build file or code: never pre-approved
 ANT_DB_TARGETS = ("create.database", "update.database", "export.database", "install.source", "apply.modules")
 FALSEY = {"no", "false", "off", "0", "n"}
 SQL_DANGER = [
@@ -323,6 +324,8 @@ class Checker:
         i = 0
         while i < len(args):
             a = args[i]
+            if a in ANT_UNSAFE:
+                self.reasons.append(f"ant {a} runs a build file, library or properties the kit has not checked")
             if a in ("-f", "-file", "-buildfile", "-logfile", "-l", "-lib", "-propertyfile", "-inputhandler", "-find", "-s"):
                 i += 2
                 continue
