@@ -1,4 +1,5 @@
 """v2 install: local-only files, v1 settings move, git exclude, architecture notes preserved."""
+import io
 import json
 import os
 import re
@@ -6,7 +7,9 @@ import shutil
 import subprocess
 import sys
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_instance  # noqa: E402
@@ -42,6 +45,37 @@ class InstallTest(unittest.TestCase):
     CODEX = (".codex/hooks.json", ".codex/config.toml", ".codex/rules/openbravo.rules")
     AGY = (".agents/hooks.json", ".agents/rules/openbravo.md")
     SHARED_SKILL = ".agents/skills/ob-start/SKILL.md"
+
+    def test_instance_path_with_quote_refused_before_writing(self):
+        for name in ("it's", 'say"hi', "cost$1", "back`tick", "back\\slash"):
+            with self.subTest(name=name):
+                ws = self.t / name / "openbravo"
+                shutil.copytree(self.ob, ws, symlinks=True)
+                before = sorted(p.relative_to(ws) for p in ws.rglob("*"))
+                env = dict(os.environ, HOME=str(self.t / "home"))
+                r = subprocess.run([sys.executable, str(ROOT / "install.py"), str(ws), "--agent", "claude"],
+                                   capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("cannot carry", r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertEqual(sorted(p.relative_to(ws) for p in ws.rglob("*")), before)
+
+    def test_failed_scan_says_guards_are_off(self):
+        argv = ["install.py", str(self.ob), "--agent", "claude", "--custom-prefix", "com.acme"]
+        real = subprocess.run
+
+        def run(cmd, *a, **kw):
+            if "ob_scan.py" in str(cmd):
+                raise subprocess.CalledProcessError(1, cmd)
+            return real(cmd, *a, **kw)
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(subprocess, "run", run), \
+                mock.patch.dict(os.environ, {"HOME": str(self.t / "home")}), self.assertRaises(SystemExit) as e, \
+                redirect_stdout(io.StringIO()):
+            install.main()
+        msg = str(e.exception.code)
+        self.assertIn("scan failed", msg)
+        self.assertIn("rerun install.py", msg)
+        self.assertIn("guards are off", msg)
 
     def test_switch_antigravity_to_claude(self):
         out = self.install("--agent", "antigravity", "--catalina-home", str(self.t / "tomcat"))

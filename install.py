@@ -10,8 +10,8 @@ listed are removed after a confirmation listing what goes (--yes skips it). No -
 install asks in a terminal (claude without one). --allow-unguarded installs an agent whose hook file cannot be written
 (tracked in git, or a conflicting Codex table) without its guards.
 
---server-mode: who runs Tomcat. standalone = Claude builds, starts and restarts it (no Eclipse needed); eclipse = Eclipse's
-server runs it and Claude never starts/stops it. Asked interactively when not given; change later with
+--server-mode: who runs Tomcat. standalone = the agent builds, starts and restarts it (no Eclipse needed); eclipse =
+Eclipse's server runs it and the agent never starts/stops it. Asked interactively when not given; change later with
 `ob_deploy.py mode`.
 
 One install = one instance: install into the Openbravo root (folder with src-core/ and build.xml) and start the agent
@@ -231,6 +231,9 @@ def main():
     ws = Path(a.workspace).resolve()
     if not ws.is_dir():
         sys.exit(f"Not a directory: {ws}")
+    if re.search(r"[\"'`\\$]", str(ws)):  # the agents' hook commands are shell strings (ob_agents.hook_command)
+        sys.exit(f"The instance path {ws} has a character the agents' hook commands cannot carry (' \" ` \\ $). "
+                 "Rename or move the folder and rerun; nothing was changed.")
     recorded = recorded_agents(ws)
     desired = list(dict.fromkeys(a.agent or recorded)) or (ask_agents() if sys.stdin.isatty() else ["claude"])
     removed = [n for n in AGENTS if n in set(recorded) | set(manifest(ws) or {}) and n not in desired]
@@ -289,7 +292,11 @@ def main():
     if cli and cfg.get("openbravo_root"):
         cfg["tomcat"] = ob_instance.runtime(cfg, ob_instance.instance_settings(cfg["openbravo_root"]), cli)
     cfg_file.write_text(json.dumps(cfg, indent=2))
-    subprocess.run([sys.executable, str(kit / "bin/ob_scan.py")], check=True)
+    try:
+        subprocess.run([sys.executable, str(kit / "bin/ob_scan.py")], check=True)
+    except subprocess.CalledProcessError:
+        sys.exit("The scan failed (see above): fix that and rerun install.py. Until it finishes, the agent's guards are "
+                 "off (an upgrade removes the old hooks before the new ones are written).")
     cfg = json.loads(cfg_file.read_text())
     mode = a.server_mode or cfg.get("server_mode")
     if not mode:
