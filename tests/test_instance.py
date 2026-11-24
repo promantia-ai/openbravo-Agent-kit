@@ -188,6 +188,23 @@ class InstanceTest(unittest.TestCase):
         self.scan("--openbravo", str(other), tty=True)
         self.assertEqual(json.loads((self.out / "config.json").read_text())["openbravo_root"], str(other))
 
+    def test_new_folders_need_tty(self):
+        # never guarded, so nothing is dropped: the folder itself is what opens up (custom modules, Claude's folders)
+        self.out = self.ob / ".openbravo-kit"
+        self.scan("--confirm-suggested")
+        anywhere, other = self.t / "anywhere", self.t / "other"
+        anywhere.mkdir()
+        (other / "src-core").mkdir(parents=True)
+        (other / "build.xml").write_text("<project/>")
+        self.assertIn(f"--custom {anywhere}", self.refused("--custom", str(anywhere)))
+        self.assertIn(f"--openbravo {other}", self.refused("--openbravo", str(other)))
+        self.assertIn(str(anywhere), self.refused("--repo-role", f"{anywhere}=vendor"))  # Claude would get the folder
+        cfg = json.loads((self.out / "config.json").read_text())
+        self.assertEqual((cfg["custom_roots"], cfg["openbravo_root"]), ([], str(self.ob)))
+        self.assertNotIn(str(anywhere), cfg["repos"])
+        self.scan("--custom", str(anywhere), tty=True)
+        self.assertIn(str(anywhere), json.loads((self.out / "config.json").read_text())["custom_roots"])
+
     def test_custom_prefix_widening_needs_tty(self):
         self.scan("--confirm-suggested")
         vendor = str((self.ob / "modules/org.other.vendor").resolve())

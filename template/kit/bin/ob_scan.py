@@ -531,7 +531,7 @@ def render_points(mods):
 
 def widening(guard_file, guard, old_cfg, cfg, ws, entries):
     """What this scan would open up compared with config.json as stored: paths the stored settings guard and the new
-    ones do not, and new Codex writable roots. Repos confirmed as custom in line with the scanner's suggestion are
+    ones do not, new Codex writable roots, a new Openbravo root or custom root, and new Claude extra folders. Repos confirmed as custom in line with the scanner's suggestion are
     expected (ob_instance.widens already stopped the others). A first scan (no guard.json yet) opens nothing."""
     if not guard_file.is_file():
         return []
@@ -550,7 +550,15 @@ def widening(guard_file, guard, old_cfg, cfg, ws, entries):
                      and not (p in old_repos and ob_instance.effective_role(old_repos[p]) == "custom")]
     expected = lambda p: any(p == r or p.startswith(r + os.sep) for r in became_custom)  # noqa: E731
     roots = [r for r in ob_agents.writable_roots(ws, cfg) if r not in ob_agents.writable_roots(ws, old_cfg)]
-    return [p for p in dict.fromkeys(dropped + roots) if not expected(os.path.realpath(p))]
+    real = lambda ps: {os.path.realpath(p) for p in ps if p}  # noqa: E731
+    moved = [p for p in [*(cfg.get("custom_roots") or []), cfg.get("openbravo_root")]
+             if p and os.path.realpath(p) not in real([*(old_cfg.get("custom_roots") or []), old_cfg.get("openbravo_root")])]
+    # Claude's extra folders: a repo linked from modules/ comes from the instance (and stays guarded until confirmed);
+    # any other new folder (a --repo-role for a path nothing links into) comes from the command line
+    linked = real(p for p, r in (cfg.get("repos") or {}).items() if r.get("linked"))
+    dirs = [d for d in ob_agents.claude_dirs(ws, cfg) if d not in ob_agents.claude_dirs(ws, old_cfg)
+            and os.path.realpath(d) not in linked]
+    return [p for p in dict.fromkeys(dropped + roots + moved + dirs) if p in moved or not expected(os.path.realpath(p))]
 
 
 def human_only(argv, why):
