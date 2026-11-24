@@ -69,7 +69,7 @@ class InstallTest(unittest.TestCase):
         self.install()
         kit = self.ob / ".openbravo-kit"
         session = lambda: self.run_hook("session", {"cwd": str(self.ob), "hook_event_name": "SessionStart"})[1]
-        msg = json.loads(session())["hookSpecificOutput"]["additionalContext"]
+        msg = json.loads(session())["systemMessage"]
         for part in ("repo(s)", "custom module(s)", "first build", "6 heading(s) empty"):
             self.assertIn(part, msg)
         subprocess.run([sys.executable, str(kit / "bin/ob_scan.py"), "--confirm-suggested", "--no-runtime"],

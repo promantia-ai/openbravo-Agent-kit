@@ -58,6 +58,7 @@ class Verdict:
     decision: str  # allow | ask | deny | approve
     reason: str = ""
     context: str = ""
+    message: str = ""  # shown to the user (session reminder)
 
 
 def now():
@@ -180,14 +181,15 @@ def evaluate(ev: Event, agent: str) -> Verdict:
     if ev.kind == "session":
         changes = core_changes(ev.project)
         save_baseline(ev.project, core_status(ev.project))
-        parts = [ob_status.reminder(ev.project)]
+        reminder = ob_status.reminder(ev.project)
+        parts = [reminder + " Mention this to the user in your first reply and offer to run /ob-start." if reminder else ""]
         errors = kit / "run/hook-errors.log"
         n = len(errors.read_text().splitlines()) if errors.is_file() else 0
         if n:
             parts.append(f"The Openbravo kit's hook logged {n} problem(s) in {KIT}/run/hook-errors.log: tell the user "
                          "and show its last lines.")
         parts.append(core_note(changes))
-        return Verdict("allow", context=" ".join(p for p in parts if p))
+        return Verdict("allow", context=" ".join(p for p in parts if p), message=reminder)
     return Verdict("allow")
 
 
@@ -240,8 +242,10 @@ def claude_render(v: Verdict, ev: Event) -> tuple[str, int]:
     """Never says allow: approve/allow print nothing, so Claude's own permission rules still apply."""
     if ev.kind in ("post_edit", "post_shell", "session"):
         name = "SessionStart" if ev.kind == "session" else "PostToolUse"
-        return (json.dumps({"hookSpecificOutput": {"hookEventName": name, "additionalContext": v.context}})
-                if v.context else ""), 0
+        out = {"hookSpecificOutput": {"hookEventName": name, "additionalContext": v.context}} if v.context else {}
+        if ev.kind == "session" and v.message:
+            out["systemMessage"] = v.message  # the user sees the reminder too, not only the model
+        return (json.dumps(out) if out else ""), 0
     if ev.kind == "shell" and v.decision in ("ask", "deny"):
         return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": v.decision,
                                                   "permissionDecisionReason": v.reason}}), 0

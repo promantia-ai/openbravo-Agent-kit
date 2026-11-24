@@ -57,10 +57,9 @@ def open_steps(kit, arch):
 
 
 def reminder(project):
-    """One line for the agent's session context, or "" when setup is complete."""
+    """One line for the user at session start, or "" when setup is complete."""
     todo = open_steps(Path(project) / ".openbravo-kit", Path(project) / "docs/ob/architecture.md")
-    return ("Openbravo setup not finished: " + "; ".join(todo) + ". Run /ob-start to continue. Mention this to the user "
-            "in your first reply and offer to run /ob-start.") if todo else ""
+    return ("Openbravo setup not finished: " + "; ".join(todo) + ". Run /ob-start to continue.") if todo else ""
 
 
 def main(argv):

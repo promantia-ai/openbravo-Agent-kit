@@ -135,8 +135,12 @@ class HookTest(unittest.TestCase):
         self.assertEqual(self.context("post", self.payload("post-Edit")), "")  # not a module file
 
     def test_claude_session_reminder_and_errors(self):
-        ctx = self.context("session", self.payload("session-SessionStart"))
-        self.assertIn("/ob-start", ctx)
+        code, out, _ = self.run_hook("session", self.payload("session-SessionStart"))
+        out = json.loads(out)
+        self.assertRegex(out["systemMessage"], r"^Openbravo setup not finished: .*\. Run /ob-start to continue\.$")
+        ctx = out["hookSpecificOutput"]["additionalContext"]
+        self.assertTrue(ctx.startswith(out["systemMessage"] + " Mention this to the user in your first reply and offer "
+                                       "to run /ob-start."), ctx)
         self.assertNotIn("hook-errors.log", ctx)
         (self.kit / "run").mkdir(exist_ok=True)
         (self.kit / "run/hook-errors.log").write_text("2026-11-24 something odd\n")
