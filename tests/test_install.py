@@ -90,8 +90,10 @@ class InstallTest(unittest.TestCase):
         status("--done", stdin=subprocess.DEVNULL)
         self.assertEqual(session(), "")  # all done: silent
         (kit / "config.json").write_text("{broken")
-        self.assertEqual(session(), "")  # errors never break session start
-        self.assertTrue((kit / "run/hook-errors.log").read_text())  # ...but they are logged
+        out = json.loads(session())  # errors never break session start, are logged, and the model is told
+        self.assertNotIn("systemMessage", out)
+        self.assertIn("hook-errors.log", out["hookSpecificOutput"]["additionalContext"])
+        self.assertIn("setup reminder failed", (kit / "run/hook-errors.log").read_text())
 
     def test_hook_wrapper(self):
         self.install()

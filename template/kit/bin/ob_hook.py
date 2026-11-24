@@ -73,25 +73,32 @@ def log(project, msg):
 
 
 # ------------------------------------------------------------------ project, pre-approval, core changes
+def walk_up(p):
+    real = Path(os.path.realpath(p))
+    return next((d for d in (real, *real.parents) if (d / KIT).is_dir()), None)
+
+
 def find_project(cwd: str, paths: list[str]) -> Path | None:
     """Instance root: walk up from cwd, then from each path, then the registered instances (an agent started in a
-    repo that modules/ links into is still guarded)."""
+    repo that modules/ links into is still guarded). Malformed registry entries are skipped."""
     for p in [cwd, *paths]:
-        real = Path(os.path.realpath(p)) if p else None
-        for d in ([real, *real.parents] if real else []):
-            if (d / KIT).is_dir():
-                return d
+        found = walk_up(p) if p else None
+        if found:
+            return found
     roots = guard_bash.load_json(os.path.expanduser(REGISTRY), [])
     for root in roots if isinstance(roots, list) else []:
-        kit = Path(root) / KIT
-        if not kit.is_dir():
+        try:
+            kit = Path(root) / KIT
+            if not kit.is_dir():
+                continue
+            cfg = guard_bash.load_json(kit / "config.json", {})
+            areas = [root, *(cfg.get("repos") or {}), *(cfg.get("custom_roots") or []),
+                     *(e["path"] for e in guard_bash.load_json(kit / "guard.json", []))]
+            areas = [{"path": os.path.realpath(a), "reason": "registered"} for a in areas]
+            if any(p and guard_core.match(p, areas) for p in [cwd, *paths]):
+                return Path(root)
+        except (TypeError, AttributeError, KeyError, ValueError):
             continue
-        cfg = guard_bash.load_json(kit / "config.json", {})
-        areas = [root, *(cfg.get("repos") or {}), *(cfg.get("custom_roots") or []),
-                 *(e["path"] for e in guard_bash.load_json(kit / "guard.json", []))]
-        areas = [{"path": os.path.realpath(a), "reason": "registered"} for a in areas]
-        if any(p and guard_core.match(p, areas) for p in [cwd, *paths]):
-            return Path(root)
     return None
 
 
@@ -181,7 +188,11 @@ def evaluate(ev: Event, agent: str) -> Verdict:
     if ev.kind == "session":
         changes = core_changes(ev.project)
         save_baseline(ev.project, core_status(ev.project))
-        reminder = ob_status.reminder(ev.project)
+        try:
+            reminder = ob_status.reminder(ev.project)
+        except Exception as e:  # noqa: BLE001  the notes below must still reach the model
+            reminder = ""
+            log(ev.project, f"{agent} session: setup reminder failed: {e.__class__.__name__}: {e}")
         parts = [reminder + " Mention this to the user in your first reply and offer to run /ob-start." if reminder else ""]
         errors = kit / "run/hook-errors.log"
         n = len(errors.read_text().splitlines()) if errors.is_file() else 0
@@ -278,12 +289,17 @@ def main(argv: list[str]) -> int:
     parse, render = ADAPTERS[agent]
     fail = Verdict("allow" if agent == "claude" else "deny",  # Claude still asks per command; the others may not
                    f"The Openbravo kit's safety hook failed (see {KIT}/run/hook-errors.log); not running this unchecked.")
-    problem = None
+    problem, data = None, {}
     try:
-        ev = parse(json.load(sys.stdin), event)
-    except Exception as e:  # noqa: BLE001
-        ev, problem = parse({}, event), f"unreadable payload ({e.__class__.__name__}: {e})"
-    if ev.project is None:
+        data = json.load(sys.stdin)
+        ev = parse(data, event)
+    except Exception as e:  # noqa: BLE001  unreadable payload or a bug while reading it: the fail verdict decides
+        problem = f"payload not understood ({e.__class__.__name__}: {e})"
+        cwd = data.get("cwd") if isinstance(data, dict) and isinstance(data.get("cwd"), str) else None
+        hints = (cwd, os.environ.get("CLAUDE_PROJECT_DIR"), os.getcwd())
+        project = next((d for d in (walk_up(p) for p in hints if p) if d), None)
+        ev = Event("session" if event == "session" else "unknown", "", [], "", cwd or os.getcwd(), project)
+    if ev.project is None and not problem:
         return 0
     try:
         v = fail if problem else evaluate(ev, agent)
@@ -291,9 +307,12 @@ def main(argv: list[str]) -> int:
         tb = traceback.extract_tb(e.__traceback__)[-1]
         v, problem = fail, f"{e.__class__.__name__}: {e} ({Path(tb.filename).name}:{tb.lineno})"
     try:
-        if problem:
+        if problem and ev.project:
             log(ev.project, f"{agent} {event} {ev.tool}: {problem}")
-        stamp(ev, agent, event)
+        elif problem:
+            print(f"Openbravo kit hook: {problem}", file=sys.stderr)
+        if ev.project:
+            stamp(ev, agent, event)
     except OSError:
         pass  # a read-only kit folder must not change the verdict
     out, code = render(v, ev)

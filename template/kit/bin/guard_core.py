@@ -10,7 +10,8 @@ import os
 from pathlib import Path
 
 FLOOR = ("src-core", "src", "src-db", "src-wad", "src-trl", "modules_core", "lib", "build.xml")
-KIT_SELF = (".openbravo-kit/bin", ".openbravo-kit/guard.json", ".claude/settings.json", ".claude/settings.local.json",
+KIT_SELF = (".openbravo-kit/bin", ".openbravo-kit/guard.json", ".openbravo-kit/config.json", ".openbravo-kit/rules.md",
+            ".claude/settings.json", ".claude/settings.local.json", "CLAUDE.local.md",
             ".codex/hooks.json", ".codex/config.toml", ".codex/rules", ".agents/hooks.json", ".agents/rules")
 
 
@@ -28,7 +29,9 @@ def always_guarded(project):
     project, ob = os.path.realpath(project), ob_root(project)
     kit = [{"path": os.path.join(project, f), "reason": "the kit's own guard and the agents' hook/rules files are "
             "changed by install.py only"} for f in KIT_SELF]
-    floor = [{"path": os.path.join(ob, f), "reason": "Openbravo core (always protected)"} for f in FLOOR]
+    # also under the kit's own folder: openbravo_root comes from config.json, which must not be able to move the floor
+    floor = [{"path": os.path.join(root, f), "reason": "Openbravo core (always protected)"}
+             for root in dict.fromkeys((project, ob)) for f in FLOOR]
     return kit, floor
 
 

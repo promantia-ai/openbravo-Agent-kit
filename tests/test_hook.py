@@ -87,7 +87,8 @@ class HookTest(unittest.TestCase):
 
     def test_claude_edit_hook_file_denied(self):
         for f in (".claude/settings.local.json", ".claude/settings.json", ".codex/hooks.json", ".codex/config.toml",
-                  ".codex/rules/openbravo.rules", ".agents/hooks.json", ".agents/rules/openbravo.md"):
+                  ".codex/rules/openbravo.rules", ".agents/hooks.json", ".agents/rules/openbravo.md",
+                  ".openbravo-kit/rules.md", "CLAUDE.local.md", ".openbravo-kit/config.json"):
             with self.subTest(f=f):
                 self.assertEqual(self.edit(self.ob / f, "Write")[0], 2)
 
@@ -95,6 +96,7 @@ class HookTest(unittest.TestCase):
         os.environ["OB_ALLOW_CORE_EDIT"] = "1"
         self.assertEqual(self.edit(self.ob / "src-core/X.java"), (0, "", ""))
         self.assertEqual(self.edit(self.kit / "guard.json")[0], 2)  # self-protection is not bypassed
+        self.assertEqual(self.edit(self.kit / "config.json")[0], 2)
         self.assertEqual(self.shell("echo x > src-core/X.java")["permissionDecision"], "ask")  # shell has no bypass
 
     # ---- shell
@@ -109,8 +111,16 @@ class HookTest(unittest.TestCase):
         self.assertEqual(hso["permissionDecision"], "deny")
         self.assertIn("`! <command>`", hso["permissionDecisionReason"])
 
+    def test_floor_not_movable_by_config(self):
+        cfg = json.loads((self.kit / "config.json").read_text())
+        (self.kit / "config.json").write_text(json.dumps(dict(cfg, openbravo_root="/nonexistent")))
+        (self.kit / "guard.json").write_text("[]")
+        self.assertEqual(self.edit(self.ob / "src-core/X.java")[0], 2)
+        self.assertEqual(self.shell("echo x > src-core/X.java")["permissionDecision"], "ask")
+
     def test_claude_shell_write_guard_json_asks(self):
         self.assertEqual(self.shell("echo x > .openbravo-kit/guard.json")["permissionDecision"], "ask")
+        self.assertEqual(self.shell("echo '{}' > .openbravo-kit/config.json")["permissionDecision"], "ask")
         self.assertEqual(self.shell("sed -i s/a/b/ .claude/settings.local.json")["permissionDecision"], "ask")
 
     def test_claude_approve_is_silent(self):
@@ -179,6 +189,13 @@ class HookTest(unittest.TestCase):
         reg.write_text(json.dumps([str(self.ob)]))
         self.assertEqual(self.run_hook("pre", d)[0], 2)
         self.assertEqual(ob_hook.find_project(str(self.repo_a), [str(vendor)]), self.ob)
+        # malformed entries are skipped, the good one still matches
+        bad = self.t / "bad"
+        (bad / ".openbravo-kit").mkdir(parents=True)
+        (bad / ".openbravo-kit/config.json").write_text(json.dumps({"repos": 5, "custom_roots": 7}))
+        reg.write_text(json.dumps([123, {"x": 1}, None, str(bad), str(self.ob)]))
+        self.assertEqual(ob_hook.find_project(str(self.repo_a), [str(vendor)]), self.ob)
+        self.assertEqual(self.run_hook("pre", d)[0], 2)
 
     def test_claude_project_dir_env(self):
         os.environ["CLAUDE_PROJECT_DIR"] = str(self.ob)
@@ -195,6 +212,24 @@ class HookTest(unittest.TestCase):
         code, out, _ = self.run_hook("pre", self.payload("pre-Edit", "FancyEdit", target=self.ob / "notes/a.txt"))
         self.assertEqual((code, out), (0, ""))
         self.assertIn("FancyEdit", self.errors())
+
+    def test_parse_bug_uses_fail_verdict(self):
+        """A bug while reading the payload (here: in find_project) allows+logs on Claude and denies elsewhere."""
+        d = self.payload("pre-Bash", command="ls")
+        with mock.patch.object(ob_hook, "find_project", side_effect=TypeError("bad registry")):
+            self.assertEqual(self.run_hook("pre", d), (0, "", ""))
+            self.assertIn("bad registry", self.errors())
+            fake = (ob_hook.claude_parse, lambda v, ev: (v.decision, 0))
+            with mock.patch.dict(ob_hook.ADAPTERS, {"fake": fake}):
+                self.assertEqual(self.run_hook("pre", d, agent="fake")[1].strip(), "deny")
+                d["cwd"] = str(self.t)  # no instance found at all: still deny, never fail open
+                self.assertEqual(self.run_hook("pre", d, agent="fake")[1].strip(), "deny")
+
+    def test_reminder_failure_keeps_notes(self):
+        (self.kit / "config.json").write_text("{broken")
+        ctx = self.context("session", self.payload("session-SessionStart"))
+        self.assertIn("hook-errors.log", ctx)
+        self.assertIn("setup reminder failed", self.errors())
 
     def test_bad_payload_logged(self):
         os.environ["CLAUDE_PROJECT_DIR"] = str(self.ob)
