@@ -42,8 +42,9 @@ PATHS = {"claude": [".claude/skills/ob-*/", ".claude/agents/ob-*.md", ".claude/s
 NEXT_STEPS = {
     "codex": "Codex: trust this project once, then run /hooks and approve the kit's hooks (again after a kit update "
              "changes them). Without that approval Codex runs without the kit's guards.",
-    "antigravity": "Antigravity: its sandbox lives in the app settings, which the kit does not change. Give write access "
-                   "to {roots} and allow localhost network access, or builds and server steps will prompt or fail."}
+    "antigravity": "Antigravity: its sandbox lives in the app settings, which the kit does not change. Add these "
+                   "permission entries there and allow localhost network access, or builds and server steps will prompt "
+                   "or fail:\n{entries}"}
 
 
 class Conflict(Exception):
@@ -468,7 +469,8 @@ def install_agent(name, ws: Path, cfg: dict, allow_unguarded=False) -> tuple[boo
     _save(ws, man)
     git_exclude(ws, local_paths(name))
     if name in NEXT_STEPS:
-        msgs.append(NEXT_STEPS[name].format(roots=", ".join(writable_roots(ws, cfg)) or "(none yet)"))
+        entries = [f"  write_file({r})" for r in writable_roots(ws, cfg)] or ["  (none yet: rerun after /ob-map)"]
+        msgs.append(NEXT_STEPS[name].format(entries="\n".join(entries)))
     return True, msgs
 
 

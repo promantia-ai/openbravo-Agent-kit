@@ -1,49 +1,55 @@
 #!/usr/bin/env python3
 """Install the Openbravo Claude starter pack into an instance and run the first scan.
 
-  python3 install.py <instance root> [--custom-prefix PREFIX ...] [--catalina-home DIR] [--java-home DIR]
+  python3 install.py <instance root> [--agent claude|codex|antigravity ...] [--yes] [--allow-unguarded]
+                     [--custom-prefix PREFIX ...] [--catalina-home DIR] [--java-home DIR]
                      [--server-mode standalone|eclipse] [--custom PATH ...] [--openbravo PATH]
+
+--agent: the agents this instance is set up for (repeat for several). Agents newly listed are added; recorded agents not
+listed are removed after a confirmation listing what goes (--yes skips it). No --agent keeps the recorded set; a first
+install asks in a terminal (claude without one). --allow-unguarded installs an agent whose hook file cannot be written
+(tracked in git, or a conflicting Codex table) without its guards.
 
 --server-mode: who runs Tomcat. standalone = Claude builds, starts and restarts it (no Eclipse needed); eclipse = Eclipse's
 server runs it and Claude never starts/stops it. Asked interactively when not given; change later with
 `ob_deploy.py mode`.
 
-One install = one instance: install into the Openbravo root (folder with src-core/ and build.xml) and start `claude` there.
-Repos that modules/ links into are found automatically. --custom/--openbravo keep the v1 layout working.
+One install = one instance: install into the Openbravo root (folder with src-core/ and build.xml) and start the agent
+there. Repos that modules/ links into are found automatically. --custom/--openbravo keep the v1 layout working.
 
-Everything written is local to you: the rules import goes to CLAUDE.local.md, hooks and permissions to
-.claude/settings.local.json, and the kit's paths are added to .git/info/exclude (never to a tracked .gitignore).
-Safe to rerun: pack files are refreshed; your settings, module-roles.md and docs/ob/ notes are merged, never replaced.
+Everything written is local to you: each agent's files are merged (never replaced, never a git-tracked file) and the
+kit's paths are added to .git/info/exclude (never to a tracked .gitignore). Safe to rerun: pack files are refreshed;
+your settings, module-roles.md and docs/ob/ notes are merged, never replaced. An interrupted run finishes on rerun.
 """
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT_SRC = Path(__file__).resolve().parent / "template"
-KIT_SRC, SKILLS_SRC, AGENTS_SRC = ROOT_SRC / "kit", ROOT_SRC / "skills", ROOT_SRC / "agents"
+KIT_SRC = ROOT_SRC / "kit"
 IMPORT_LINE = "@.openbravo-kit/rules.md"
 OLD_IMPORT_LINE = "@.claude/openbravo/rules.md"
 _SCRIPTS = ("guard_core", "guard_bash", "ob_sync", "ob_status")
 sys.path.insert(0, str(KIT_SRC / "bin"))
 import ob_agents  # noqa: E402  (each agent's layer; the Claude entries below come from it)
+from ob_agents import AGENTS  # noqa: E402
 
 
 def hook_command(event):
     return ob_agents.hook_command("claude", event)
 
 
-HOOKS = [(ev, matcher, hook_command(arg)) for ev, matcher, arg in ob_agents.CLAUDE_HOOKS]
 ALLOW = ob_agents.ALLOW  # DB-changing ant targets are absent: the shell guard asks for them every time
 # every hook command / allow entry an older kit wrote; later layouts extend these
 LEGACY_COMMANDS = [f'python3 "$CLAUDE_PROJECT_DIR/{d}/bin/{s}.py"' for d in (".claude/openbravo", ".openbravo-kit")
                    for s in _SCRIPTS]  # v2, then the interim commands of the first .openbravo-kit layout
 LEGACY_ALLOW = ["Bash(ant export.database:*)", "Bash(ant update.database:*)"] + [  # v1 granted these two
     a.replace(".openbravo-kit", ".claude/openbravo") for a in ALLOW if "openbravo-kit" in a]
-LOCAL_PATHS = [".openbravo-kit/", ".claude/skills/ob-*/", ".claude/agents/ob-*.md", ".claude/settings.local.json",
-               "docs/ob/", "CLAUDE.local.md"]
+SHARED_PATHS = [".openbravo-kit/", "docs/ob/"]  # every agent's own paths come from ob_agents.local_paths
 ARCH_STUB = """# Architecture notes (local, yours)
 
 <!-- ob:generated:start -->
@@ -70,21 +76,6 @@ def is_ob_root(p):
 
 def has_modules(p):
     return any((c / "src-db/database/sourcedata/AD_MODULE.xml").is_file() for c in p.iterdir() if c.is_dir())
-
-
-def merge_settings(path, extra_dirs):
-    s = json.loads(path.read_text()) if path.is_file() else {}
-    perms = s.setdefault("permissions", {})
-    allow = perms.setdefault("allow", [])
-    allow[:] = [a for a in allow if a not in LEGACY_ALLOW]
-    allow += [a for a in ALLOW if a not in allow]
-    dirs = perms.setdefault("additionalDirectories", [])
-    dirs += [d for d in extra_dirs if d not in dirs]
-    for event, matcher, cmd in HOOKS:
-        entries = s.setdefault("hooks", {}).setdefault(event, [])
-        if not any(h.get("command") == cmd for e in entries for h in e.get("hooks", [])):
-            entries.append({"matcher": matcher, "hooks": [{"type": "command", "command": cmd}]})
-    path.write_text(json.dumps(s, indent=2) + "\n")
 
 
 def drop_legacy(path, shared=False):
@@ -139,6 +130,72 @@ def migrate_v2(ws):
     return changed
 
 
+def manifest(ws):
+    f = ws / ob_agents.MANIFEST
+    return json.loads(f.read_text()) if f.is_file() else None
+
+
+def recorded_agents(ws):
+    """The agents config.json lists; an install without the list is v2 (Claude only). Nothing installed: []."""
+    for d in (".openbravo-kit", ".claude/openbravo"):
+        if (ws / d / "config.json").is_file():
+            return json.loads((ws / d / "config.json").read_text()).get("agents", ["claude"])
+    return []
+
+
+def ask_agents():
+    while True:
+        ans = input(f"Which agent(s) will you use in this instance? {', '.join(AGENTS)} [claude]: ").replace(",", " ")
+        if not ans.split():
+            return ["claude"]
+        if all(a in AGENTS for a in ans.split()):
+            return list(dict.fromkeys(ans.split()))
+        print(f"Choose from: {', '.join(AGENTS)}.")
+
+
+def confirm_removal(ws, desired, removed, yes):
+    """List exactly what removing the agents deletes; exit with nothing changed unless confirmed."""
+    man = manifest(ws) or {}
+    keep = {r for n in desired for r in ob_agents.kit_files(n)}
+    for n in removed:  # a v2 install has no manifest: its files are the kit's Claude files
+        files = (man.get(n) or {}).get("files") or ob_agents.kit_files(n)
+        entries = (man.get(n) or {}).get("entries") or [sh.rel for sh in ob_agents.shared_files(n, ws, {})]
+        print(f"Removing {n} deletes:")
+        for rel in sorted({re.sub(r"(/skills/[^/]+/).*", r"\1", r) for r in files if r not in keep}):
+            print(f"  {rel}")
+        print("and the kit's entries in: " + ", ".join(entries))
+    print("Files you changed are kept and named; .openbravo-kit/ and docs/ob/ stay.")
+    if yes:
+        return
+    if not sys.stdin.isatty():
+        sys.exit("No terminal to confirm: rerun with --yes to remove them. Nothing was changed.")
+    if input("Remove? [y/N]: ").strip().lower() not in ("y", "yes"):
+        sys.exit("Nothing was changed.")
+
+
+def switch_agents(ws, cfg, desired, removed, allow_unguarded):
+    """Install the desired agents, then remove the others; returns the agents now installed ([] = none)."""
+    if "claude" in removed and manifest(ws) is None:  # v2: record its Claude layer so removal knows what is the kit's
+        ob_agents.install_agent("claude", ws, cfg)
+    failed = []
+    for n in desired:
+        ok, msgs = ob_agents.install_agent(n, ws, cfg, allow_unguarded)
+        if msgs:
+            print("\n".join(msgs))
+        if not ok:
+            failed.append(n)
+    if failed and removed:  # never leave the developer without the agent they had
+        print(f"Nothing removed: {', '.join(removed)} stays installed because {', '.join(failed)} was not.")
+        return [n for n in desired if n not in failed] + removed, failed
+    for n in removed:
+        msgs = ob_agents.remove_agent(n, ws, cfg, set(desired))
+        if msgs:
+            print("\n".join(msgs))
+        if msgs and msgs[-1].endswith("nothing was changed."):
+            sys.exit(f"Stopped before recording the agents; fix the above and rerun to finish removing {n}.")
+    return [n for n in desired if n not in failed], failed
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("workspace", nargs="?", default=".")
@@ -150,10 +207,19 @@ def main():
     ap.add_argument("--java-home", help="JDK for ant/Tomcat (else $JAVA_HOME)")
     ap.add_argument("--server-mode", choices=["standalone", "eclipse"],
                     help="who runs Tomcat (asked when omitted in a terminal; default standalone)")
+    ap.add_argument("--agent", action="append", choices=AGENTS, help="agent to set up (repeatable; see above)")
+    ap.add_argument("--yes", action="store_true", help="remove unlisted agents without asking")
+    ap.add_argument("--allow-unguarded", action="store_true",
+                    help="install an agent even when its safety hooks cannot be written")
     a = ap.parse_args()
     ws = Path(a.workspace).resolve()
     if not ws.is_dir():
         sys.exit(f"Not a directory: {ws}")
+    recorded = recorded_agents(ws)
+    desired = list(dict.fromkeys(a.agent or recorded)) or (ask_agents() if sys.stdin.isatty() else ["claude"])
+    removed = [n for n in AGENTS if n in set(recorded) | set(manifest(ws) or {}) and n not in desired]
+    if removed:  # asked before anything is written
+        confirm_removal(ws, desired, removed, a.yes)
 
     custom = [str(Path(c).resolve()) for c in a.custom]
     ob = str(Path(a.openbravo).resolve()) if a.openbravo else None
@@ -165,15 +231,14 @@ def main():
         else:
             sys.exit("Could not tell what this workspace is. Pass --custom <modules repo> and/or --openbravo <OB root>.")
 
-    dest, kit = ws / ".claude", ws / ".openbravo-kit"
+    kit = ws / ".openbravo-kit"
     if migrate_v2(ws):
         print("Migrated the v2 install: .claude/openbravo -> .openbravo-kit.")
-    for srcdir, outdir in ((KIT_SRC, kit), (SKILLS_SRC, dest / "skills"), (AGENTS_SRC, dest / "agents")):
-        for src in srcdir.rglob("*"):
-            if src.is_file() and "__pycache__" not in src.parts:
-                out = outdir / src.relative_to(srcdir)
-                out.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, out)
+    for src in KIT_SRC.rglob("*"):
+        if src.is_file() and "__pycache__" not in src.parts:
+            out = kit / src.relative_to(KIT_SRC)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, out)
     roles = kit / "module-roles.md"
     if not roles.exists():
         roles.write_text("# Custom module roles\n\nFilled in by /ob-map. Edit freely; the scanner never overwrites this file.\n")
@@ -182,20 +247,12 @@ def main():
     if not arch.exists():
         arch.write_text(ARCH_STUB)
 
-    local_settings = dest / "settings.local.json"
-    outside = [p for p in custom + ([ob] if ob else []) if not Path(p).is_relative_to(ws)]
-    merge_settings(local_settings, outside)
-
-    claude_local = ws / "CLAUDE.local.md"
     shared = (ws / "CLAUDE.md").read_text() if (ws / "CLAUDE.md").is_file() else ""
-    text = claude_local.read_text() if claude_local.is_file() else ""
-    if IMPORT_LINE not in text and IMPORT_LINE not in shared:
-        claude_local.write_text(text + ("\n" if text and not text.endswith("\n") else "") + IMPORT_LINE + "\n")
     if OLD_IMPORT_LINE in shared:
         print(f"NOTE: CLAUDE.md still has the old line {OLD_IMPORT_LINE} (v1 install); the path is dead now, remove it "
               "(left untouched because CLAUDE.md may be shared).")
 
-    excl = ob_agents.git_exclude(ws, LOCAL_PATHS)
+    excl = ob_agents.git_exclude(ws, SHARED_PATHS)
     if excl:
         print(f"Kit files are excluded from git via {excl} (local only).")
 
@@ -210,7 +267,6 @@ def main():
         if getattr(a, flag):
             cmd += ["--" + flag.replace("_", "-"), str(Path(getattr(a, flag)).resolve())]
     subprocess.run(cmd, check=True)
-    # repos that modules/ links into live outside the workspace: let Claude read (and, if custom, edit) them
     cfg_file = kit / "config.json"
     cfg = json.loads(cfg_file.read_text())
     import ob_instance  # noqa: E402
@@ -225,15 +281,21 @@ def main():
         cfg["server_mode"] = mode
         if cfg.get("instance"):
             cfg["tomcat"] = ob_instance.runtime(cfg, cfg["instance"])
-    cfg.setdefault("agents", ["claude"])  # saved last: absent/incomplete means the install can be resumed
     cfg_file.write_text(json.dumps(cfg, indent=2))
     print(f"server_mode: {mode} ({ob_instance.SERVER_MODES[mode]})")
-    repo_dirs = [p for p in (cfg.get("repos") or {}) if not Path(p).is_relative_to(ws)]
-    if repo_dirs:
-        merge_settings(local_settings, repo_dirs)
-    print(f"\nInstalled into {kit} (skills and agents in {dest}).\nNext: cd {ws} && claude, then run /ob-start: it maps the modules, checks the"
-          " environment, gets the first build running and records the project context, resuming where it left off.\nThe edit guard is active; OB_ALLOW_CORE_EDIT=1 before starting claude "
-          "unblocks Edit/Write on core (shell writes and destructive commands still ask).")
+    agents, failed = switch_agents(ws, cfg, desired, removed, a.allow_unguarded)
+    if not agents:
+        sys.exit("No agent installed; fix the above and rerun.")
+    cfg["agents"] = agents  # saved last: until then a rerun finishes the switch
+    cfg_file.write_text(json.dumps(cfg, indent=2))
+    ob_agents.register_instance(ws)
+    print(f"\nInstalled into {kit} for {', '.join(agents)}.\nNext: start the agent in {ws} and run /ob-start ($ob-start in"
+          " Codex): it maps the modules, checks the environment, gets the first build running and records the project"
+          " context, resuming where it left off.\nThe edit guard is active; OB_ALLOW_CORE_EDIT=1 before starting the agent"
+          " unblocks edits on core (shell writes and destructive commands still stop).")
+    print("Restart any running agent session in this instance.")
+    if failed:
+        sys.exit(f"Not installed: {', '.join(failed)} (see above).")
 
 
 if __name__ == "__main__":

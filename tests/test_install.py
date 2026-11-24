@@ -21,11 +21,116 @@ KIT_HOOK = 'python3 "$CLAUDE_PROJECT_DIR/.claude/openbravo/bin/guard_core.py"'
 class InstallTest(unittest.TestCase):
     setUp = test_instance.InstanceTest.setUp
 
-    def install(self, *extra):
+    def install(self, *extra, rc=0):
+        env = dict(os.environ, HOME=str(self.t / "home"))  # the instance registry lives under HOME
         r = subprocess.run([sys.executable, str(ROOT / "install.py"), str(self.ob), "--custom-prefix", "com.acme", *extra],
-                           capture_output=True, text=True, stdin=subprocess.DEVNULL)  # no terminal: never prompts
-        self.assertEqual(r.returncode, 0, r.stderr)
-        return r.stdout
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env)  # no terminal: never prompts
+        self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+        return r.stdout + r.stderr
+
+    def cfg(self):
+        return json.loads((self.ob / ".openbravo-kit/config.json").read_text())
+
+    def status(self):
+        return subprocess.run(["git", "-C", str(self.ob), "status", "--porcelain", "--untracked-files=all"],
+                              capture_output=True, text=True).stdout
+
+    def has(self, *rels):
+        return [(self.ob / r).exists() for r in rels]
+
+    CLAUDE = (".claude/skills/ob-start/SKILL.md", ".claude/settings.local.json", "CLAUDE.local.md")
+    CODEX = (".codex/hooks.json", ".codex/config.toml", ".codex/rules/openbravo.rules")
+    AGY = (".agents/hooks.json", ".agents/rules/openbravo.md")
+    SHARED_SKILL = ".agents/skills/ob-start/SKILL.md"
+
+    def test_switch_antigravity_to_claude(self):
+        out = self.install("--agent", "antigravity", "--catalina-home", str(self.t / "tomcat"))
+        self.assertIn(f"write_file({self.t / 'tomcat'})", out)  # the entry to add in Antigravity's settings
+        self.assertTrue(out.rstrip().endswith("Restart any running agent session in this instance."))
+        self.assertEqual(self.has(*self.AGY, self.SHARED_SKILL), [True] * 3)
+        self.assertEqual(self.has(*self.CLAUDE), [False] * 3)
+        self.assertEqual(self.cfg()["agents"], ["antigravity"])
+        roots = json.loads((self.t / "home/.config/openbravo-kit/instances.json").read_text())
+        self.assertEqual(roots, [str(self.ob.resolve())])
+        out = self.install("--agent", "claude", "--yes")
+        self.assertIn(".agents/hooks.json", out)  # told what goes
+        self.assertEqual(self.has(*self.CLAUDE), [True] * 3)
+        self.assertEqual(self.has(*self.AGY, self.SHARED_SKILL), [False] * 3)
+        self.assertFalse((self.ob / ".agents").exists())
+        self.assertEqual(self.cfg()["agents"], ["claude"])
+        self.assertTrue((self.ob / "docs/ob/architecture.md").is_file())
+
+    def test_two_agents(self):
+        out = self.install("--agent", "claude", "--agent", "codex")
+        self.assertIn("/hooks", out)
+        self.assertIn("trust this project", out)
+        self.assertEqual(self.has(*self.CLAUDE, *self.CODEX, self.SHARED_SKILL), [True] * 7)
+        self.assertEqual(self.cfg()["agents"], ["claude", "codex"])
+
+    def test_remove_codex_keeps_shared_skills(self):
+        self.install("--agent", "codex", "--agent", "antigravity")
+        self.install("--agent", "antigravity", "--yes")
+        self.assertEqual(self.has(*self.CODEX), [False] * 3)
+        self.assertEqual(self.has(*self.AGY, self.SHARED_SKILL), [True] * 3)
+        self.install("--agent", "claude", "--yes")
+        self.assertEqual(self.has(*self.AGY, self.SHARED_SKILL), [False] * 3)
+
+    def test_switch_without_yes_no_tty_aborts(self):
+        self.install("--agent", "claude")
+        files = sorted(p for p in self.ob.rglob("*") if p.is_file() and ".git/" not in str(p))
+        before = {p: p.read_bytes() for p in files}
+        out = self.install("--agent", "codex", rc=1)
+        self.assertIn(".claude/skills/ob-start/", out)
+        self.assertIn("--yes", out)
+        self.assertEqual(sorted(p for p in self.ob.rglob("*") if p.is_file() and ".git/" not in str(p)), files)
+        self.assertEqual({p: p.read_bytes() for p in files}, before)
+
+    def test_rerun_keeps_recorded_agents(self):
+        self.install("--agent", "codex")
+        self.install()
+        self.assertEqual(self.cfg()["agents"], ["codex"])
+        self.assertEqual(self.has(*self.CODEX), [True] * 3)
+        self.assertEqual(self.has(*self.CLAUDE), [False] * 3)
+
+    def test_switch_interrupted_resumes(self):
+        self.install("--agent", "claude")
+        ok, _ = install.ob_agents.install_agent("codex", self.ob, self.cfg())  # stopped before claude went
+        self.assertTrue(ok)
+        self.assertEqual(self.cfg()["agents"], ["claude"])
+        self.install("--agent", "codex", "--yes")
+        self.assertEqual(self.has(*self.CLAUDE), [False] * 3)
+        self.assertEqual(self.has(*self.CODEX), [True] * 3)
+        self.assertEqual(self.cfg()["agents"], ["codex"])
+
+    def test_failed_install_keeps_old_agent(self):
+        self.install("--agent", "claude")
+        cfgtoml = self.ob / ".codex/config.toml"
+        cfgtoml.parent.mkdir()
+        cfgtoml.write_text("[features]\nweb_search = true\n")
+        out = self.install("--agent", "codex", "--yes", rc=1)
+        self.assertIn("codex NOT installed", out)
+        self.assertEqual(self.has(*self.CLAUDE), [True] * 3)  # never left without any agent
+        self.assertEqual(self.cfg()["agents"], ["claude"])
+
+    def test_exclude_and_clean_status_per_agent(self):
+        base = self.status()  # the fixture's own untracked files
+        for name in install.ob_agents.AGENTS:
+            self.install("--agent", name, "--yes")
+            excl = (self.ob / ".git/info/exclude").read_text()
+            for p in ["/.openbravo-kit/", "/docs/ob/"] + ["/" + p for p in install.ob_agents.local_paths(name)]:
+                self.assertEqual(excl.count(p + "\n"), 1, p)
+            self.assertEqual(self.status(), base, name)
+
+    def test_v2_switch_removes_claude_layer(self):
+        self.make_v2()
+        self.install("--agent", "codex", "--yes")
+        self.assertEqual(self.has(".claude/settings.local.json", "CLAUDE.local.md"), [True, True])  # user content kept
+        raw = (self.ob / ".claude/settings.local.json").read_text()
+        self.assertNotIn("openbravo-kit", raw)
+        self.assertIn("echo hi", raw)
+        self.assertNotIn("openbravo-kit", (self.ob / "CLAUDE.local.md").read_text())
+        self.assertFalse((self.ob / ".claude/skills").exists())
+        self.assertEqual(self.cfg()["agents"], ["codex"])
 
     def test_local_files_and_git_exclude(self):
         for _ in range(2):
