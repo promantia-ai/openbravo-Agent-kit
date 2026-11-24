@@ -93,7 +93,17 @@ branches in several repos; upgrading Openbravo or a vendor module; installing a 
 `module-roles.md` and your notes survive every rescan.
 
 ### 8. Same setup on a colleague's machine (setup profile)
-Once one instance is set up, export how it is set up and let a colleague reproduce it on theirs. On the set-up machine:
+Once one instance is set up, export how it is set up and let a colleague reproduce it on theirs.
+
+```mermaid
+flowchart LR
+  A[Your instance] -->|profile export| P[ob-profile.json]
+  D[(DB dump)] -.->|shared separately| B
+  P -->|profile apply --repos-dir| B[Colleague's instance]
+  B --> S[clone / checkout · rescan · restore · build]
+```
+
+On the set-up machine:
 ```bash
 python3 .openbravo-kit/bin/ob_setup.py profile export        # writes .openbravo-kit/ob-profile.json
 ```
