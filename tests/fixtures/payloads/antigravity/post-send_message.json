@@ -1,0 +1,22 @@
+{
+  "artifactDirectoryPath": "<artifactDirectoryPath>",
+  "conversationId": "<conversationId>",
+  "cwd": "/OB",
+  "error": "",
+  "hookEventName": "PostToolUse",
+  "lastUserInput": "",
+  "modelName": "gemini-3.8-flash-high",
+  "stepIdx": 2,
+  "toolCall": {
+    "args": {
+      "Message": "PONG-AGENT",
+      "Recipient": "<Recipient>"
+    },
+    "id": "<id>",
+    "name": "send_message"
+  },
+  "transcriptPath": "<transcriptPath>",
+  "workspacePaths": [
+    "/OB"
+  ]
+}

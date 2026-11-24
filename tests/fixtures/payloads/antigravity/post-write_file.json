@@ -1,0 +1,22 @@
+{
+  "artifactDirectoryPath": "<artifactDirectoryPath>",
+  "conversationId": "<conversationId>",
+  "cwd": "/OB",
+  "error": "/OB/spike2/a.txt already exists. To overwrite it, retry with Overwrite=true. To edit it, view its contents first and use a code edit tool. Otherwise, choose a different file name",
+  "hookEventName": "PostToolUse",
+  "lastUserInput": "follow the steps in spike-prompt.txt",
+  "modelName": "gemini-3.8-flash-high",
+  "stepIdx": 5,
+  "toolCall": {
+    "args": {
+      "Content": "one\n",
+      "Path": "/OB/spike2/a.txt"
+    },
+    "id": "<id>",
+    "name": "write_file"
+  },
+  "transcriptPath": "<transcriptPath>",
+  "workspacePaths": [
+    "/OB"
+  ]
+}

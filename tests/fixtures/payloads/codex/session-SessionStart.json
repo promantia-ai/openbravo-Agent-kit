@@ -1,0 +1,9 @@
+{
+  "cwd": "/OB",
+  "hook_event_name": "SessionStart",
+  "model": "gpt-6-astra",
+  "permission_mode": "default",
+  "session_id": "<session_id>",
+  "source": "startup",
+  "transcript_path": "<transcript_path>"
+}

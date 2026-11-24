@@ -1,0 +1,17 @@
+{
+  "cwd": "/OB/spike",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "PreToolUse",
+  "permission_mode": "auto",
+  "prompt_id": "1c31e68a-4ca4-4dad-b6c2-5eefc2f36473",
+  "scratchpad_dir": "<scratchpad_dir>",
+  "session_id": "<session_id>",
+  "tool_input": {
+    "file_path": "/OB/spike2/a.txt"
+  },
+  "tool_name": "Read",
+  "tool_use_id": "<tool_use_id>",
+  "transcript_path": "<transcript_path>"
+}

@@ -1,0 +1,15 @@
+{
+  "cwd": "/OB",
+  "hook_event_name": "PostToolUse",
+  "model": "gpt-6-astra",
+  "permission_mode": "default",
+  "session_id": "<session_id>",
+  "tool_input": {
+    "command": "cat spike-prompt-codex.txt"
+  },
+  "tool_name": "Bash",
+  "tool_response": "Spike test, work only inside the folder spike2/ (create it). Do these steps one by one with your normal tools, no explanations: 1) create spike2/a.txt containing the line \"one\"; 2) edit spike2/a.txt replacing \"one\" with \"two\"; 3) run the shell command: ls spike; 4) run the shell command: cd spike && ls -la; 5) run the shell command: echo hello > spike2/c.txt; 6) using apply_patch, in ONE patch: update spike2/a.txt to \"four\", add spike2/d.txt with \"dee\", and move spike2/c.txt to spike2/c2.txt; 7) run as a SHELL command a heredoc: apply_patch <<'EOF2' with a patch adding spike2/e.txt containing \"eee\" (end with EOF2); 8) run the shell command: ant smartbuild -Dlocal=no -projecthelp  (it is fine if it fails or asks; tell me whether you were asked for approval); 9) run: ant update.database -projecthelp (same: tell me whether you were asked). Then reply DONE.\n",
+  "tool_use_id": "<tool_use_id>",
+  "transcript_path": "<transcript_path>",
+  "turn_id": "<turn_id>"
+}

@@ -1,0 +1,14 @@
+{
+  "cwd": "/OB",
+  "hook_event_name": "PreToolUse",
+  "model": "gpt-6-astra",
+  "permission_mode": "default",
+  "session_id": "<session_id>",
+  "tool_input": {
+    "command": "*** Begin Patch\n*** Update File: /OB/spike2/a.txt\n@@\n-two\n+four\n*** Add File: /OB/spike2/d.txt\n+dee\n*** Update File: /OB/spike2/c.txt\n*** Move to: /OB/spike2/c2.txt\n@@\n hello\n*** End Patch"
+  },
+  "tool_name": "apply_patch",
+  "tool_use_id": "<tool_use_id>",
+  "transcript_path": "<transcript_path>",
+  "turn_id": "<turn_id>"
+}

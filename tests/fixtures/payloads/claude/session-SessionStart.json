@@ -1,0 +1,9 @@
+{
+  "cwd": "/OB",
+  "hook_event_name": "SessionStart",
+  "model": "claude-opus-5-5",
+  "scratchpad_dir": "<scratchpad_dir>",
+  "session_id": "<session_id>",
+  "source": "startup",
+  "transcript_path": "<transcript_path>"
+}

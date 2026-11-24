@@ -1,0 +1,28 @@
+{
+  "cwd": "/OB/spike",
+  "duration_ms": 7,
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "PostToolUse",
+  "permission_mode": "auto",
+  "prompt_id": "1c31e68a-4ca4-4dad-b6c2-5eefc2f36473",
+  "scratchpad_dir": "<scratchpad_dir>",
+  "session_id": "<session_id>",
+  "tool_input": {
+    "file_path": "/OB/spike2/a.txt"
+  },
+  "tool_name": "Read",
+  "tool_response": {
+    "file": {
+      "content": "three\n",
+      "filePath": "/OB/spike2/a.txt",
+      "numLines": 2,
+      "startLine": 1,
+      "totalLines": 2
+    },
+    "type": "text"
+  },
+  "tool_use_id": "<tool_use_id>",
+  "transcript_path": "<transcript_path>"
+}

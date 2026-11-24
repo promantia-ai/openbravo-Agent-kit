@@ -1,0 +1,23 @@
+{
+  "artifactDirectoryPath": "<artifactDirectoryPath>",
+  "conversationId": "<conversationId>",
+  "cwd": "/OB",
+  "error": "",
+  "hookEventName": "PostToolUse",
+  "lastUserInput": "follow the steps in spike-prompt.txt",
+  "modelName": "gemini-3.8-flash-high",
+  "stepIdx": 21,
+  "toolCall": {
+    "args": {
+      "CommandLine": "echo hello > spike2/c.txt",
+      "WaitMsBeforeAsync": 5000,
+      "toolSummary": "Write hello to spike2/c.txt"
+    },
+    "id": "<id>",
+    "name": "run_command"
+  },
+  "transcriptPath": "<transcriptPath>",
+  "workspacePaths": [
+    "/OB"
+  ]
+}
