@@ -5,7 +5,7 @@ description: Turn an Openbravo requirement or bug into a change that lives in a 
 
 # Customize Openbravo without altering core
 
-Read `.claude/openbravo/extension-guide.md` first. If `.claude/openbravo/module-map.md` is missing, run `/ob-map`.
+Read `.openbravo-kit/extension-guide.md` first. If `.openbravo-kit/module-map.md` is missing, run `/ob-map`.
 Use "Project context" in `docs/ob/architecture.md` (branch and ticket conventions, test setup, terms); if it is
 empty, suggest `/ob-start` once and go on.
 Work notes live in `docs/ob/changes/<ticket>-<slug>/` (local to this developer, never committed). Ticket id is optional;

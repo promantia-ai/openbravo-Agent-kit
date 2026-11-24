@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-BIN = Path(__file__).resolve().parent.parent / "template/.claude/openbravo/bin"
+BIN = Path(__file__).resolve().parent.parent / "template/kit/bin"
 sys.path.insert(0, str(BIN))
 import guard_bash  # noqa: E402
 
@@ -51,8 +51,8 @@ ASK = [
     "JAVA_HOME=/jdk CATALINA_HOME=/t ant smartbuild -Dlocal=false",
     "ant -f build.xml install.source",
     "bash -c 'rm -rf /tmp/x'",
-    "python3 .claude/openbravo/bin/ob_deploy.py ant smartbuild -Dlocal=no",
-    "python3 .claude/openbravo/bin/ob_deploy.py ant update.database",
+    "python3 .openbravo-kit/bin/ob_deploy.py ant smartbuild -Dlocal=no",
+    "python3 .openbravo-kit/bin/ob_deploy.py ant update.database",
 ]
 
 ALLOW = [
@@ -80,8 +80,8 @@ ALLOW = [
     "grep -r 'DROP TABLE' src",
     "git commit -m \"$(cat <<'EOF'\nfix: rm -rf handling\nEOF\n)\"",
     "python3 -c 'print(1)'",
-    "python3 .claude/openbravo/bin/ob_deploy.py ant smartbuild",
-    "python3 .claude/openbravo/bin/ob_deploy.py tomcat restart",
+    "python3 .openbravo-kit/bin/ob_deploy.py ant smartbuild",
+    "python3 .openbravo-kit/bin/ob_deploy.py tomcat restart",
     "",
 ]
 
@@ -150,9 +150,9 @@ class GuardBashTest(unittest.TestCase):
 
     def run_hook(self, cmd, cfg=None):
         ws = self.tmp / "ws"
-        (ws / ".claude/openbravo").mkdir(parents=True, exist_ok=True)
-        (ws / ".claude/openbravo/guard.json").write_text(json.dumps(self.guard))
-        (ws / ".claude/openbravo/config.json").write_text(json.dumps(cfg or {}))
+        (ws / ".openbravo-kit").mkdir(parents=True, exist_ok=True)
+        (ws / ".openbravo-kit/guard.json").write_text(json.dumps(self.guard))
+        (ws / ".openbravo-kit/config.json").write_text(json.dumps(cfg or {}))
         env = dict(os.environ, CLAUDE_PROJECT_DIR=str(ws))
         r = subprocess.run([sys.executable, str(BIN / "guard_bash.py")], capture_output=True, text=True, env=env,
                            input=json.dumps({"tool_input": {"command": cmd}, "cwd": str(ws)}))

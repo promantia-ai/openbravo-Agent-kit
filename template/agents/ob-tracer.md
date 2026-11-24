@@ -10,7 +10,7 @@ Bash is only for read-only commands (grep, find, ls, git log/show).
 Inputs: a moment, and optionally the layer (backoffice Java, backoffice UI, POS UI, POS sync, AD).
 
 Method:
-1. Start from the indexes in `.claude/openbravo/`: `extension-points.md` (hooks fired), `java-index.md` (types extended),
+1. Start from the indexes in `.openbravo-kit/`: `extension-points.md` (hooks fired), `java-index.md` (types extended),
    `ui-index.md` (kinds, popups, arrays, JS hooks), `ui-kinds.md` (every core/vendor kind and its file). Grep them for
    words from the moment; never read them whole.
 2. Find the code that runs at that moment in **core/vendor** code (the instance's `src*` folders and vendor modules).

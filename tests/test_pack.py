@@ -10,7 +10,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = ROOT / "template/.claude/openbravo/bin"
+BIN = ROOT / "template/kit/bin"
 sys.path.insert(0, str(BIN))
 import ob_scan  # noqa: E402
 
@@ -84,8 +84,8 @@ class PackTest(unittest.TestCase):
         # the guard hook blocks core and allows custom
         def guard_rc(p):
             env = dict(os.environ, CLAUDE_PROJECT_DIR=str(self.tmp / "ws"))
-            (self.tmp / "ws/.claude/openbravo").mkdir(parents=True, exist_ok=True)
-            (self.tmp / "ws/.claude/openbravo/guard.json").write_text(json.dumps(guard))
+            (self.tmp / "ws/.openbravo-kit").mkdir(parents=True, exist_ok=True)
+            (self.tmp / "ws/.openbravo-kit/guard.json").write_text(json.dumps(guard))
             r = subprocess.run([sys.executable, str(BIN / "guard_core.py")], input=json.dumps(
                 {"tool_input": {"file_path": str(p)}}), capture_output=True, text=True, env=env)
             return r.returncode
@@ -113,7 +113,7 @@ class PackTest(unittest.TestCase):
         self.assertEqual([e["matcher"] for e in s["hooks"]["PreToolUse"]], ["Edit|Write|MultiEdit|NotebookEdit", "Bash"])
         self.assertNotIn("Bash(ant update.database:*)", s["permissions"]["allow"])
         self.assertEqual([e["matcher"] for e in s["hooks"]["PostToolUse"]], ["Edit|Write|MultiEdit"])
-        self.assertEqual((self.custom / "CLAUDE.local.md").read_text().count("@.claude/openbravo/rules.md"), 1)
+        self.assertEqual((self.custom / "CLAUDE.local.md").read_text().count("@.openbravo-kit/rules.md"), 1)
         self.assertFalse((self.custom / "CLAUDE.md").exists())
         self.assertIn(str(self.ob), s["permissions"]["additionalDirectories"])
         for f in ("skills/ob-customize/SKILL.md", "skills/ob-deploy/SKILL.md", "skills/ob-setup/SKILL.md",

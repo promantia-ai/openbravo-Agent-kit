@@ -18,9 +18,9 @@ Rule of thumb: **find the moment, then find the hook at that moment.** Most requ
 Check `extension-points.md` before moving past rung 3. It lists the hooks your installed version actually fires.
 
 ## Finding the example to follow
-- Java base class / interface: `grep -n '<SimpleName>' .claude/openbravo/java-index.md` gives where it is defined, a core/vendor
+- Java base class / interface: `grep -n '<SimpleName>' .openbravo-kit/java-index.md` gives where it is defined, a core/vendor
   example (follow this one) and a clean custom example (to see how this project wires it).
-- Enyo / Backbone / SmartClient kind, popup, menu/toolbar array, JS hook: `grep -n '<name>' .claude/openbravo/ui-index.md`.
+- Enyo / Backbone / SmartClient kind, popup, menu/toolbar array, JS hook: `grep -n '<name>' .openbravo-kit/ui-index.md`.
 - Never copy from files listed under "Shortcuts found in custom code" or "Upgrade risks" in module-map.md.
 The greps in the table below are a fallback when an index has no row.
 

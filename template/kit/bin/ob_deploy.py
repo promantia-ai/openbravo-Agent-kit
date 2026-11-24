@@ -4,7 +4,7 @@
   ob_deploy.py status            what changed since the last deploy, and the exact steps to render it (read-only)
   ob_deploy.py sync-web          copy changed web/** files into WebContent and the live webapp (same mapping as ant)
   ob_deploy.py ant <args>        run ant in the instance with this instance's JAVA_HOME / CATALINA_HOME / CATALINA_BASE;
-                                 full log to .claude/openbravo/run/, prints a short summary; marks the deploy on success
+                                 full log to .openbravo-kit/run/, prints a short summary; marks the deploy on success
   ob_deploy.py mark              record "deployed now"
   ob_deploy.py tomcat start|stop|restart|status|wait|logs     standalone Tomcat only (never an Eclipse-owned one)
   ob_deploy.py mode [standalone|eclipse]    show or switch who runs Tomcat (asks in a terminal when no mode is given):
@@ -27,7 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ob_instance  # noqa: E402
 
-HERE = Path(__file__).resolve().parent.parent  # .claude/openbravo
+HERE = Path(__file__).resolve().parent.parent  # .openbravo-kit
 SKIP_DIRS = {".git", "build", "node_modules", "target", ".gradle"}
 BUILD_TARGETS = ("smartbuild", "compile", "compile.development", "compile.complete", "compile.complete.deploy",
                  "compile.web", "compile.web.development")
@@ -137,7 +137,7 @@ def plan(cfg, changes, runtime):
     dev = set(cfg.get("in_development") or [])
     war = (cfg.get("instance") or {}).get("deploy_mode") == "war"
     owner = runtime.get("owner")
-    me = "python3 .claude/openbravo/bin/ob_deploy.py"
+    me = "python3 .openbravo-kit/bin/ob_deploy.py"
     steps = []
     if not kinds - {"other"}:
         return ["Nothing to deploy (no web, Java, config or DB-model changes since the last deploy)."]
@@ -427,11 +427,11 @@ def cmd_mode(cfg, a):
     save_cfg(cfg)
     print(f"server_mode = {want}.")
     if want == "eclipse":
-        print("Next: start the server in Eclipse (Debug), then `python3 .claude/openbravo/bin/ob_eclipse.py verify`. "
+        print("Next: start the server in Eclipse (Debug), then `python3 .openbravo-kit/bin/ob_eclipse.py verify`. "
               "Builds still go through `ob_deploy.py ant ...`; after one, F5 the project and restart the server in Eclipse.")
     else:
         webapp = (cfg.get("tomcat") or {}).get("live_webapp")
-        print(f"Next: `python3 .claude/openbravo/bin/ob_deploy.py tomcat start`"
+        print(f"Next: `python3 .openbravo-kit/bin/ob_deploy.py tomcat start`"
               + ("" if webapp and Path(webapp).is_dir() else " after a build (`ob_deploy.py ant smartbuild`): "
                  f"{webapp} does not exist yet")
               + ". To debug from an IDE, attach to port "

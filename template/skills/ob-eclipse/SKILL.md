@@ -5,8 +5,8 @@ description: Optional Eclipse setup for an Openbravo instance - pick a compatibl
 
 # Eclipse helper (optional; Claude runs Tomcat fine without it)
 
-Commands: `python3 .claude/openbravo/bin/ob_eclipse.py <cmd>` from the instance root. The developer's guide is
-`.claude/openbravo/eclipse-guide.md`: read it first, follow its order, and point the user to it. Claude never writes
+Commands: `python3 .openbravo-kit/bin/ob_eclipse.py <cmd>` from the instance root. The developer's guide is
+`.openbravo-kit/eclipse-guide.md`: read it first, follow its order, and point the user to it. Claude never writes
 Eclipse `.metadata`.
 
 0. **Why and which version.** If the user has not chosen Eclipse yet, say in two lines what it adds (navigation,
@@ -22,7 +22,7 @@ Eclipse `.metadata`.
    Explain each finding in one line.
 3. `generate` (dry run): explain what changes. Then ask the user to **close Eclipse** and run `generate --apply`
    (add `--runtime-name "<name in Eclipse>"` when the Tomcat runtime differs). Old files are backed up under
-   `.claude/openbravo/run/`. Never pass `--force` unless the user says Eclipse is closed and detection is wrong.
+   `.openbravo-kit/run/`. Never pass `--force` unless the user says Eclipse is closed and detection is wrong.
 4. `steps`: show the clicks (import only openbravo + the support projects, Openbravo preferences file, JRE, Tomcat
    runtime, server with 240 s timeouts, VM arguments taken from the team's CATALINA_OPTS / JAVA_OPTS / setenv.sh).
    After any ant build the user presses F5 on `openbravo`; after linking modules: build, `generate --apply`, F5.

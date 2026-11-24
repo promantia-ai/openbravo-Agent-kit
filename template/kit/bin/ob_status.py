@@ -56,7 +56,7 @@ def open_steps(kit, arch):
 
 def main(argv):
     project = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
-    kit = project / ".claude/openbravo"
+    kit = project / ".openbravo-kit"
     if argv[:1] == ["--done"]:
         f = kit / "config.json"
         cfg = json.loads(f.read_text())

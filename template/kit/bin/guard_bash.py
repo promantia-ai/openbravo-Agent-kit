@@ -3,7 +3,7 @@
 
 Asks (never silently runs) for: recursive/forced rm, find -delete, history-rewriting git commands,
 DB drops and unbounded DELETE/UPDATE, DB-changing ant targets, and shell writes into paths listed in
-.claude/openbravo/guard.json (core, vendor modules, deployed copies).
+.openbravo-kit/guard.json (core, vendor modules, deployed copies).
 Everything else is allowed. Unparseable commands are allowed (this hook must never block normal work).
 config.json "bash_guard_mode": "ask" (default) or "deny" (for sessions where "ask" does not prompt).
 There is no environment bypass.
@@ -372,8 +372,8 @@ def load_json(p, default):
 
 
 def decide(command, cwd, project):
-    guard = load_json(Path(project) / ".claude/openbravo/guard.json", [])
-    cfg = load_json(Path(project) / ".claude/openbravo/config.json", {})
+    guard = load_json(Path(project) / ".openbravo-kit/guard.json", [])
+    cfg = load_json(Path(project) / ".openbravo-kit/config.json", {})
     reasons = Checker(cwd, guard).check(command)
     if not reasons:
         return None

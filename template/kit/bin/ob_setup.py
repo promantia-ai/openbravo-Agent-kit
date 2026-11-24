@@ -412,8 +412,8 @@ def cmd_link(cfg, a):
           (f"; created {made}, repaired {repaired} link(s)." if a.apply
            else ("; dry run, add --apply to create/repair the links." if counts["create"] or counts["repair"] else "")))
     if made or repaired:
-        print("Next: rescan (`python3 .claude/openbravo/bin/ob_scan.py`) and confirm new repo roles (/ob-map). New modules exist "
-              "in the DB only after `python3 .claude/openbravo/bin/ob_deploy.py ant smartbuild -Dlocal=no` (asks first).")
+        print("Next: rescan (`python3 .openbravo-kit/bin/ob_scan.py`) and confirm new repo roles (/ob-map). New modules exist "
+              "in the DB only after `python3 .openbravo-kit/bin/ob_deploy.py ant smartbuild -Dlocal=no` (asks first).")
     return 0
 
 
@@ -525,8 +525,8 @@ def cmd_pgpass(cfg, a):
 # ------------------------------------------------------------------ commands to run (printed only)
 def cmd_commands(cfg, a):
     ob = cfg["openbravo_root"]
-    me = "python3 .claude/openbravo/bin/ob_deploy.py"
-    setup = "python3 .claude/openbravo/bin/ob_setup.py"
+    me = "python3 .openbravo-kit/bin/ob_deploy.py"
+    setup = "python3 .openbravo-kit/bin/ob_setup.py"
     if not ob_instance.instance_settings(ob)["properties_found"]:
         noninteractive = "nonInteractive" in Path(ob, "build.xml").read_text(errors="ignore")
         steps = [f"{me} ant setup -DnonInteractive=true -DacceptLicense=true   # creates the config files from their templates"
@@ -592,7 +592,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     cfg = ob_deploy.load_cfg()
     if not cfg.get("openbravo_root"):
-        print("No openbravo_root in .claude/openbravo/config.json; run install.py or ob_scan.py --openbravo <dir> first.")
+        print("No openbravo_root in .openbravo-kit/config.json; run install.py or ob_scan.py --openbravo <dir> first.")
         return 2
     return {"check": cmd_check, "link": cmd_link, "export": cmd_export, "properties": cmd_properties,
             "templates": cmd_templates, "pgpass": cmd_pgpass, "commands": cmd_commands}[a.cmd](cfg, a)

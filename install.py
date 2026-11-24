@@ -22,23 +22,27 @@ import subprocess
 import sys
 from pathlib import Path
 
-PACK = Path(__file__).resolve().parent / "template" / ".claude"
-IMPORT_LINE = "@.claude/openbravo/rules.md"
-GUARD_CMD = 'python3 "$CLAUDE_PROJECT_DIR/.claude/openbravo/bin/guard_core.py"'
-BASH_GUARD_CMD = 'python3 "$CLAUDE_PROJECT_DIR/.claude/openbravo/bin/guard_bash.py"'
-SYNC_CMD = 'python3 "$CLAUDE_PROJECT_DIR/.claude/openbravo/bin/ob_sync.py"'
-STATUS_CMD = 'python3 "$CLAUDE_PROJECT_DIR/.claude/openbravo/bin/ob_status.py"'
+ROOT_SRC = Path(__file__).resolve().parent / "template"
+KIT_SRC, SKILLS_SRC, AGENTS_SRC = ROOT_SRC / "kit", ROOT_SRC / "skills", ROOT_SRC / "agents"
+IMPORT_LINE = "@.openbravo-kit/rules.md"
+OLD_IMPORT_LINE = "@.claude/openbravo/rules.md"
+_SCRIPTS = ("guard_core", "guard_bash", "ob_sync", "ob_status")
+GUARD_CMD, BASH_GUARD_CMD, SYNC_CMD, STATUS_CMD = (
+    f'python3 "$CLAUDE_PROJECT_DIR/.openbravo-kit/bin/{s}.py"' for s in _SCRIPTS)
 HOOKS = [("PreToolUse", "Edit|Write|MultiEdit|NotebookEdit", GUARD_CMD),
          ("PreToolUse", "Bash", BASH_GUARD_CMD),
          ("PostToolUse", "Edit|Write|MultiEdit", SYNC_CMD),
          ("SessionStart", "startup|resume", STATUS_CMD)]  # reminds until /ob-start is finished
 # DB-changing ant targets are deliberately absent: the Bash guard asks for them every time (also via ob_deploy.py ant).
-ALLOW = ["Bash(python3 .claude/openbravo/bin/ob_scan.py:*)", "Bash(python3 .claude/openbravo/bin/ob_deploy.py:*)",
-         "Bash(python3 .claude/openbravo/bin/ob_setup.py check:*)", "Bash(python3 .claude/openbravo/bin/ob_setup.py export:*)",
-         "Bash(python3 .claude/openbravo/bin/ob_eclipse.py check:*)", "Bash(python3 .claude/openbravo/bin/ob_status.py:*)",
+ALLOW = ["Bash(python3 .openbravo-kit/bin/ob_scan.py:*)", "Bash(python3 .openbravo-kit/bin/ob_deploy.py:*)",
+         "Bash(python3 .openbravo-kit/bin/ob_setup.py check:*)", "Bash(python3 .openbravo-kit/bin/ob_setup.py export:*)",
+         "Bash(python3 .openbravo-kit/bin/ob_eclipse.py check:*)", "Bash(python3 .openbravo-kit/bin/ob_status.py:*)",
          "Bash(ant smartbuild:*)", "Bash(ant compile.development:*)", "Bash(ant compile.web:*)"]
-REMOVED_ALLOW = ["Bash(ant export.database:*)", "Bash(ant update.database:*)"]  # granted by v1
-LOCAL_PATHS = [".claude/openbravo/", ".claude/skills/ob-*/", ".claude/agents/ob-*.md", ".claude/settings.local.json",
+# every hook command / allow entry an older kit wrote; later layouts extend these
+LEGACY_COMMANDS = [f'python3 "$CLAUDE_PROJECT_DIR/.claude/openbravo/bin/{s}.py"' for s in _SCRIPTS]
+LEGACY_ALLOW = ["Bash(ant export.database:*)", "Bash(ant update.database:*)"] + [  # v1 granted these two
+    a.replace(".openbravo-kit", ".claude/openbravo") for a in ALLOW if "openbravo-kit" in a]
+LOCAL_PATHS = [".openbravo-kit/", ".claude/skills/ob-*/", ".claude/agents/ob-*.md", ".claude/settings.local.json",
                "docs/ob/", "CLAUDE.local.md"]
 ARCH_STUB = """# Architecture notes (local, yours)
 
@@ -68,15 +72,11 @@ def has_modules(p):
     return any((c / "src-db/database/sourcedata/AD_MODULE.xml").is_file() for c in p.iterdir() if c.is_dir())
 
 
-def kit_commands():
-    return {cmd for _, _, cmd in HOOKS}
-
-
 def merge_settings(path, extra_dirs):
     s = json.loads(path.read_text()) if path.is_file() else {}
     perms = s.setdefault("permissions", {})
     allow = perms.setdefault("allow", [])
-    allow[:] = [a for a in allow if a not in REMOVED_ALLOW]
+    allow[:] = [a for a in allow if a not in LEGACY_ALLOW]
     allow += [a for a in ALLOW if a not in allow]
     dirs = perms.setdefault("additionalDirectories", [])
     dirs += [d for d in extra_dirs if d not in dirs]
@@ -87,19 +87,20 @@ def merge_settings(path, extra_dirs):
     path.write_text(json.dumps(s, indent=2) + "\n")
 
 
-def drop_kit_entries(path):
-    """v1 put the kit's hooks/permissions into the shared settings.json; remove only those (they now live in
-    settings.local.json, and leaving both would run every hook twice)."""
+def drop_legacy(path):
+    """Remove the hooks/permissions older kits wrote (v1: settings.json, v2: .claude/openbravo paths); returns True if changed.
+    v1 also left them in the shared settings.json, where they would run every hook twice."""
     if not path.is_file():
         return False
     s = json.loads(path.read_text())
     before = json.dumps(s, sort_keys=True)
+    old = set(LEGACY_COMMANDS)
     allow = s.get("permissions", {}).get("allow")
     if allow is not None:
-        allow[:] = [a for a in allow if a not in ALLOW + REMOVED_ALLOW]
+        allow[:] = [a for a in allow if a not in LEGACY_ALLOW]
     for event, entries in list(s.get("hooks", {}).items()):
         for e in entries:
-            e["hooks"] = [h for h in e.get("hooks", []) if h.get("command") not in kit_commands()]
+            e["hooks"] = [h for h in e.get("hooks", []) if h.get("command") not in old]
         s["hooks"][event] = [e for e in entries if e.get("hooks")]
         if not s["hooks"][event]:
             del s["hooks"][event]
@@ -107,6 +108,32 @@ def drop_kit_entries(path):
         return False
     path.write_text(json.dumps(s, indent=2) + "\n")
     return True
+
+
+def migrate_v2(ws):
+    """Move a v2 install (.claude/openbravo) to .openbravo-kit. Safe to rerun at any point; True if anything changed."""
+    old, new, changed = ws / ".claude/openbravo", ws / ".openbravo-kit", False
+    if old.is_dir() and not new.exists():
+        old.rename(new)
+        changed = True
+    elif old.is_dir():
+        for f in sorted(p for p in old.rglob("*") if p.is_file()):
+            t = new / f.relative_to(old)
+            if not t.exists():
+                t.parent.mkdir(parents=True, exist_ok=True)
+                f.rename(t)
+                changed = True
+        print(f"NOTE: {old} left in place (both kit folders existed); files missing from {new} were moved. Delete it once checked.")
+    for name in ("settings.json", "settings.local.json"):
+        changed |= drop_legacy(ws / ".claude" / name)
+    cl = ws / "CLAUDE.local.md"
+    if cl.is_file() and OLD_IMPORT_LINE in cl.read_text():
+        lines = [l for l in cl.read_text().splitlines() if l.strip() != OLD_IMPORT_LINE]
+        if IMPORT_LINE not in lines:
+            lines.append(IMPORT_LINE)
+        cl.write_text("\n".join(lines) + "\n")
+        changed = True
+    return changed
 
 
 def git_exclude(ws):
@@ -157,13 +184,16 @@ def main():
         else:
             sys.exit("Could not tell what this workspace is. Pass --custom <modules repo> and/or --openbravo <OB root>.")
 
-    dest = ws / ".claude"
-    for src in PACK.rglob("*"):
-        if src.is_file() and "__pycache__" not in src.parts:
-            out = dest / src.relative_to(PACK)
-            out.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, out)
-    roles = dest / "openbravo/module-roles.md"
+    dest, kit = ws / ".claude", ws / ".openbravo-kit"
+    if migrate_v2(ws):
+        print("Migrated the v2 install: .claude/openbravo -> .openbravo-kit.")
+    for srcdir, outdir in ((KIT_SRC, kit), (SKILLS_SRC, dest / "skills"), (AGENTS_SRC, dest / "agents")):
+        for src in srcdir.rglob("*"):
+            if src.is_file() and "__pycache__" not in src.parts:
+                out = outdir / src.relative_to(srcdir)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, out)
+    roles = kit / "module-roles.md"
     if not roles.exists():
         roles.write_text("# Custom module roles\n\nFilled in by /ob-map. Edit freely; the scanner never overwrites this file.\n")
     (ws / "docs/ob/changes").mkdir(parents=True, exist_ok=True)
@@ -174,22 +204,20 @@ def main():
     local_settings = dest / "settings.local.json"
     outside = [p for p in custom + ([ob] if ob else []) if not Path(p).is_relative_to(ws)]
     merge_settings(local_settings, outside)
-    if drop_kit_entries(dest / "settings.json"):
-        print("Moved the kit's hooks/permissions from .claude/settings.json to .claude/settings.local.json.")
 
     claude_local = ws / "CLAUDE.local.md"
     shared = (ws / "CLAUDE.md").read_text() if (ws / "CLAUDE.md").is_file() else ""
     text = claude_local.read_text() if claude_local.is_file() else ""
-    if IMPORT_LINE not in text and IMPORT_LINE not in shared:
+    if IMPORT_LINE not in text and OLD_IMPORT_LINE not in shared and IMPORT_LINE not in shared:
         claude_local.write_text(text + ("\n" if text and not text.endswith("\n") else "") + IMPORT_LINE + "\n")
-    elif IMPORT_LINE in shared:
+    elif OLD_IMPORT_LINE in shared or IMPORT_LINE in shared:
         print(f"NOTE: CLAUDE.md already imports the rules (v1 install). Move that line to CLAUDE.local.md if CLAUDE.md is shared.")
 
     excl = git_exclude(ws)
     if excl:
         print(f"Kit files are excluded from git via {excl} (local only).")
 
-    cmd = [sys.executable, str(dest / "openbravo/bin/ob_scan.py")]
+    cmd = [sys.executable, str(kit / "bin/ob_scan.py")]
     for c in custom:
         cmd += ["--custom", c]
     if ob:
@@ -201,9 +229,9 @@ def main():
             cmd += ["--" + flag.replace("_", "-"), str(Path(getattr(a, flag)).resolve())]
     subprocess.run(cmd, check=True)
     # repos that modules/ links into live outside the workspace: let Claude read (and, if custom, edit) them
-    cfg_file = dest / "openbravo/config.json"
+    cfg_file = kit / "config.json"
     cfg = json.loads(cfg_file.read_text())
-    sys.path.insert(0, str(dest / "openbravo/bin"))
+    sys.path.insert(0, str(kit / "bin"))
     import ob_instance  # noqa: E402  (the copy just installed)
     mode = a.server_mode or cfg.get("server_mode")
     if not mode:
@@ -216,12 +244,13 @@ def main():
         cfg["server_mode"] = mode
         if cfg.get("instance"):
             cfg["tomcat"] = ob_instance.runtime(cfg, cfg["instance"])
-        cfg_file.write_text(json.dumps(cfg, indent=2))
+    cfg.setdefault("agents", ["claude"])  # saved last: absent/incomplete means the install can be resumed
+    cfg_file.write_text(json.dumps(cfg, indent=2))
     print(f"server_mode: {mode} ({ob_instance.SERVER_MODES[mode]})")
     repo_dirs = [p for p in (cfg.get("repos") or {}) if not Path(p).is_relative_to(ws)]
     if repo_dirs:
         merge_settings(local_settings, repo_dirs)
-    print(f"\nInstalled into {dest}.\nNext: cd {ws} && claude, then run /ob-start: it maps the modules, checks the"
+    print(f"\nInstalled into {kit} (skills and agents in {dest}).\nNext: cd {ws} && claude, then run /ob-start: it maps the modules, checks the"
           " environment, gets the first build running and records the project context, resuming where it left off.\nThe edit guard is active; OB_ALLOW_CORE_EDIT=1 before starting claude "
           "unblocks Edit/Write on core (shell writes and destructive commands still ask).")
 

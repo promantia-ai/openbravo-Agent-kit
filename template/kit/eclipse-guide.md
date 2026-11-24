@@ -43,15 +43,15 @@ into `build/classes`, which is not served).
 
 ## Set it up (once per instance)
 Run `/ob-eclipse`, or the same steps by hand:
-1. **Build first**: `python3 .claude/openbravo/bin/ob_deploy.py ant smartbuild`. Eclipse needs the generated source
+1. **Build first**: `python3 .openbravo-kit/bin/ob_deploy.py ant smartbuild`. Eclipse needs the generated source
    folders (`src-gen`, `srcAD`, `build/javasqlc`); without them every class shows errors.
-2. **Check**: `python3 .claude/openbravo/bin/ob_eclipse.py check` compares `.classpath` and the web-deploy file with
+2. **Check**: `python3 .openbravo-kit/bin/ob_eclipse.py check` compares `.classpath` and the web-deploy file with
    `modules/`. Typical findings: module `src` folders missing (added since the file was made), module `web/` folders
    added as source folders (they are not served; remove them), a Tomcat runtime name that differs from your Tomcat.
 3. **Generate**, with Eclipse closed: `ob_eclipse.py generate` (dry run), then `generate --apply`, adding
    `--runtime-name "Apache Tomcat v8.5"` (the name you give the runtime in Eclipse) when it differs. It rebuilds
    `.classpath` and `.settings/org.eclipse.wst.common.component` from Openbravo's own templates plus every module, keeps
-   entries you added, and backs the old files up under `.claude/openbravo/run/`.
+   entries you added, and backs the old files up under `.openbravo-kit/run/`.
 4. **Clicks in Eclipse**: `ob_eclipse.py steps` prints them with this instance's paths:
    import only `openbravo` and the three support projects, without copying them (with "Search for nested projects" on,
    leave `src-test` and anything under `modules/` unticked); import `config/eclipse/Openbravo-eclipse-prefs.epf` when your release ships
@@ -61,7 +61,7 @@ Run `/ob-eclipse`, or the same steps by hand:
    agents (Eclipse's Debug adds one) and without PermGen sizes the JDK no longer accepts.
 5. **Start it**: stop any Tomcat Claude started (`ob_deploy.py tomcat stop`), start the server in Debug, then
    `ob_eclipse.py verify` (finds Eclipse's served copy, `wtpwebapps/<context>`; `verify --apply` fills it from the ant
-   build if it is missing) and rescan with `python3 .claude/openbravo/bin/ob_scan.py`. From then on Claude knows Eclipse
+   build if it is missing) and rescan with `python3 .openbravo-kit/bin/ob_scan.py`. From then on Claude knows Eclipse
    owns Tomcat and never starts or stops it.
 
 ## Two copies of the webapp

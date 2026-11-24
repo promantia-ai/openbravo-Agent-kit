@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """PreToolUse hook: block Edit/Write on Openbravo core, vendor modules and deployed copies.
-Paths come from .claude/openbravo/guard.json (written by ob_scan.py).
+Paths come from .openbravo-kit/guard.json (written by ob_scan.py).
 Bypass for one session: start Claude with OB_ALLOW_CORE_EDIT=1.
 Shell writes (sed -i, cp, patch, ...) into the same paths are handled by guard_bash.py, which asks instead."""
 import json
@@ -28,7 +28,7 @@ def main():
     ti = data.get("tool_input") or {}
     path = ti.get("file_path") or ti.get("notebook_path")
     project = os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or "."
-    guard = Path(project) / ".claude/openbravo/guard.json"
+    guard = Path(project) / ".openbravo-kit/guard.json"
     if not path or not guard.is_file():
         return 0
     if not os.path.isabs(path):

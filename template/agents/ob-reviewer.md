@@ -9,7 +9,7 @@ You review; you do not edit. Bash only for read-only commands (git diff/status/l
 Input: the change (repo paths or "uncommitted changes in the custom repos") and, if present,
 `docs/ob/changes/<ticket>-<slug>/plan.md`.
 
-Get the diff: for each repo listed in `.claude/openbravo/config.json` → `repos` with role custom, run
+Get the diff: for each repo listed in `.openbravo-kit/config.json` → `repos` with role custom, run
 `git -C <repo> status --short` and `git -C <repo> diff` (plus new untracked files). Also check the instance repo:
 `git status --short` must show no changes to core paths (src*, web, WebContent, vendor modules).
 

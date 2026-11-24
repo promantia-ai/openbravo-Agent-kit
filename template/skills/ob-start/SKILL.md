@@ -14,11 +14,11 @@ Check each item and show the list as done / to do. Start at the first "to do"; s
 
 | # | Done when | How to check |
 |---|---|---|
-| 1 | Kit installed and scanned | `.claude/openbravo/config.json` and `module-map.md` exist |
+| 1 | Kit installed and scanned | `.openbravo-kit/config.json` and `module-map.md` exist |
 | 2 | Repo roles confirmed | no "**no**" in the Confirmed column of module-map.md "Repos linked into modules/" |
 | 3 | Module roles written | every custom module in module-map.md has a line in `module-roles.md` |
-| 4 | Environment healthy | `python3 .claude/openbravo/bin/ob_setup.py check` prints no Problems (or the user accepted the rest) |
-| 5 | Builds and runs | `python3 .claude/openbravo/bin/ob_deploy.py tomcat status` shows `running` and `live_webapp_exists` true, and the user has logged in once |
+| 4 | Environment healthy | `python3 .openbravo-kit/bin/ob_setup.py check` prints no Problems (or the user accepted the rest) |
+| 5 | Builds and runs | `python3 .openbravo-kit/bin/ob_deploy.py tomcat status` shows `running` and `live_webapp_exists` true, and the user has logged in once |
 | 6 | Project context recorded | every heading under "## Project context" in `docs/ob/architecture.md` has content or "n/a" |
 
 Missing config.json: the kit is not installed here. Print the install command from the kit's README
@@ -39,7 +39,7 @@ Check `server_mode` (`ob_deploy.py mode`). If install could not ask, ask the use
 no Eclipse needed, any IDE can attach to port 8000) or **eclipse** (Eclipse's server runs it). Set it with
 `ob_deploy.py mode <choice>`. For eclipse, do the build below, then follow `/ob-eclipse` and let Eclipse start the server.
 - No database yet: `/ob-setup` step 3 (`ob_setup.py commands`) and run its commands one by one.
-- Webapp missing or the last build failed: `python3 .claude/openbravo/bin/ob_deploy.py ant smartbuild`. If it fails,
+- Webapp missing or the last build failed: `python3 .openbravo-kit/bin/ob_deploy.py ant smartbuild`. If it fails,
   read the summary, run the doctor again (it diagnoses JDK and missing-class errors) and fix the cause before going on.
 - Start: `ob_deploy.py tomcat start` (server_mode eclipse: the user starts it in Eclipse). Report
   the URL and any new ERROR lines. Ask the user to log in once and confirm it works; open the POS too if the project has one.
@@ -74,7 +74,7 @@ Ask in two or three short rounds (not all at once), offering what you already fo
 Write answers as short bullets under each heading. Unknown → `?` plus who might know; not relevant → `n/a`.
 
 ## 7. Hand over
-When items 4 and 5 are done (the user confirmed the login), run `python3 .claude/openbravo/bin/ob_status.py --done`.
+When items 4 and 5 are done (the user confirmed the login), run `python3 .openbravo-kit/bin/ob_status.py --done`.
 Until then, and while any other item is open, every session starts with a reminder to run /ob-start.
 Report: the six items with their state, open problems, and anything that needs someone else (access, a DB dump,
 an answer). End with the next move: "Give me a ticket or requirement and I'll start with /ob-customize."

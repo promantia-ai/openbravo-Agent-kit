@@ -395,7 +395,7 @@ def cmd_verify(cfg, a):
                                                    else "; build first (ob_deploy.py ant smartbuild), then publish"))
     if cfg.get("server_mode") != "eclipse":
         print(f"server_mode is {cfg.get('server_mode') or 'not set'}: if Eclipse's server is the one you run, switch with "
-              "`python3 .claude/openbravo/bin/ob_deploy.py mode eclipse` (Claude then never starts/stops Tomcat).")
+              "`python3 .openbravo-kit/bin/ob_deploy.py mode eclipse` (Claude then never starts/stops Tomcat).")
     return rc
 
 
@@ -439,9 +439,9 @@ def vm_args_step(cfg):
     return out
 
 
-STEPS = """Eclipse setup (Claude cannot click these; do them once). Full guide: .claude/openbravo/eclipse-guide.md
+STEPS = """Eclipse setup (Claude cannot click these; do them once). Full guide: .openbravo-kit/eclipse-guide.md
  0. Before you start: {version}
-    Build once first (`python3 .claude/openbravo/bin/ob_deploy.py ant smartbuild`): the generated source folders
+    Build once first (`python3 .openbravo-kit/bin/ob_deploy.py ant smartbuild`): the generated source folders
     (src-gen, srcAD, build/javasqlc) must exist, or Eclipse shows hundreds of errors. Then `ob_eclipse.py generate --apply`
     with Eclipse closed.
  1. File > Import > Existing Projects into Workspace > root = {ob}
@@ -455,7 +455,7 @@ STEPS = """Eclipse setup (Claude cannot click these; do them once). Full guide: 
     Keep Eclipse publishing on: ant deploys to $CATALINA_BASE/webapps, Eclipse serves its own copy in wtpwebapps.
     {vmargs}
  5. Stop any Tomcat Claude started (`ob_deploy.py tomcat stop`) so the ports are free. Start the server in Debug.
-    Then `python3 .claude/openbravo/bin/ob_eclipse.py verify` and `ob_deploy.py mode eclipse`
+    Then `python3 .openbravo-kit/bin/ob_eclipse.py verify` and `ob_deploy.py mode eclipse`
     so Claude knows Eclipse owns Tomcat (it will then never start/stop it).
     Prefer no Eclipse server? Keep `mode standalone` (Claude runs Tomcat) and attach Eclipse as a debugger instead:
     Run > Debug Configurations > Remote Java Application > localhost, port {jpda} (hot-swap of method bodies works too).

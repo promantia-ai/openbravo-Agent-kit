@@ -4,13 +4,13 @@ This workspace customizes Openbravo ERP / Retail. The platform and vendor module
 requirements are met by adding or changing *custom modules* that plug into Openbravo's extension points.
 
 ## Know the installation before changing it
-- `.claude/openbravo/module-map.md`: every module, whether it is core, vendor or custom, what it contributes, and upgrade risks.
-- `.claude/openbravo/extension-points.md`: the Java hooks, POS hooks, extended tables and template changes that exist **in this version**.
-- `.claude/openbravo/module-roles.md`: business role of each custom module (maintained by /ob-map, edited by people).
-- `.claude/openbravo/java-index.md`: every core/vendor Java type that gets extended, with a core/vendor example and a clean custom example.
-- `.claude/openbravo/ui-index.md`: Enyo/Backbone/SmartClient kinds, popups, menu/toolbar arrays and JS hooks, with examples.
+- `.openbravo-kit/module-map.md`: every module, whether it is core, vendor or custom, what it contributes, and upgrade risks.
+- `.openbravo-kit/extension-points.md`: the Java hooks, POS hooks, extended tables and template changes that exist **in this version**.
+- `.openbravo-kit/module-roles.md`: business role of each custom module (maintained by /ob-map, edited by people).
+- `.openbravo-kit/java-index.md`: every core/vendor Java type that gets extended, with a core/vendor example and a clean custom example.
+- `.openbravo-kit/ui-index.md`: Enyo/Backbone/SmartClient kinds, popups, menu/toolbar arrays and JS hooks, with examples.
   `ui-kinds.md`: every core/vendor kind with its parent and file (lookup only).
-- `.claude/openbravo/extension-guide.md`: which extension mechanism to use for which kind of requirement.
+- `.openbravo-kit/extension-guide.md`: which extension mechanism to use for which kind of requirement.
 Consult the relevant one before planning. `java-index.md`, `ui-index.md`, `ui-kinds.md` and `extension-points.md` are large
 generated tables: `grep -n` them for the class, kind or hook name and read only the matching rows, never the whole file.
 If they are missing or stale, run `/ob-map`.

@@ -5,12 +5,12 @@ description: Make finished Openbravo changes visible in the running instance wit
 
 # Deploy the change to the running instance
 
-All commands run from the instance root. `ob_deploy.py` uses this instance's JDK and Tomcat from `.claude/openbravo/config.json`,
+All commands run from the instance root. `ob_deploy.py` uses this instance's JDK and Tomcat from `.openbravo-kit/config.json`,
 not whatever the shell has in `JAVA_HOME` / `CATALINA_HOME`. If the config has no Tomcat or JDK, ask the user for them
-and rerun `python3 .claude/openbravo/bin/ob_scan.py --catalina-home <dir> --java-home <jdk>`.
+and rerun `python3 .openbravo-kit/bin/ob_scan.py --catalina-home <dir> --java-home <jdk>`.
 
 1. **See what changed and what it needs**:
-   `python3 .claude/openbravo/bin/ob_deploy.py status`
+   `python3 .openbravo-kit/bin/ob_deploy.py status`
    It lists changed files in custom modules since the last deploy, grouped as web / build / skin / db, and prints the steps.
 2. **Run the printed steps in order, one Bash call each.** Typical cases:
    - web only, module In Development: `ob_deploy.py sync-web`, then tell the user to reload the browser (POS: reload; clear site data if old code runs).
