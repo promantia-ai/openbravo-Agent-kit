@@ -292,6 +292,53 @@ class AgentsTest(unittest.TestCase):
         self.assertFalse((self.ws / ".claude/agents").exists())
         self.assertEqual(self.js(".openbravo-kit/run/installed.json"), {})
 
+    def v2_claude(self):
+        """settings.local.json + CLAUDE.local.md as v2 (or install.py's own merge) left them: every kit value present."""
+        (self.ws / ".claude").mkdir()
+        cmd = lambda e: ob_agents.hook_command("claude", e)
+        hooks = {ev: [{"matcher": m, "hooks": [{"type": "command", "command": cmd(a)}]}] for ev, m, a in ob_agents.CLAUDE_HOOKS}
+        (self.ws / ".claude/settings.local.json").write_text(json.dumps({"permissions": {
+            "allow": ["Bash(npm test)", "Bash(python3 .openbravo-kit/bin/old.py:*)"] + ob_agents.ALLOW,  # + a stale kit line
+            "additionalDirectories": ["/mine", str(self.repo_a), str(self.repo_b)]}, "hooks": hooks}))
+        (self.ws / "CLAUDE.local.md").write_text("@my-notes.md\n" + "".join(l + "\n" for l in ob_agents.IMPORTS))
+
+    def test_remove_claude_after_v2(self):
+        self.v2_claude()
+        self.assertTrue(self.install("claude")[0])
+        ob_agents.remove_agent("claude", self.ws, self.cfg, set())
+        self.assertEqual(self.js(".claude/settings.local.json"),
+                         {"permissions": {"allow": ["Bash(npm test)"], "additionalDirectories": ["/mine"]}})
+        self.assertEqual(self.read("CLAUDE.local.md"), "@my-notes.md\n")
+
+    def test_refresh_drops_adopted_dir(self):
+        self.v2_claude()
+        self.install("claude")
+        del self.cfg["repos"][str(self.repo_b)]
+        ob_agents.refresh(self.ws, self.cfg)
+        self.assertEqual(self.js(".claude/settings.local.json")["permissions"]["additionalDirectories"],
+                         ["/mine", str(self.repo_a)])
+
+    def test_malformed_shared_file_changes_nothing(self):
+        for name in ob_agents.AGENTS:
+            self.install(name)
+        man = self.read(".openbravo-kit/run/installed.json")
+        for name, rel, bad in (("claude", ".claude/settings.local.json", "{broken"),
+                               ("codex", ".codex/hooks.json", '{"hooks": {"PreToolUse": {"x": 1}}}'),
+                               ("antigravity", ".agents/hooks.json", "[1]")):
+            with self.subTest(name=name):
+                (self.ws / rel).write_text(bad)
+                out = "\n".join(ob_agents.remove_agent(name, self.ws, self.cfg, set()))
+                self.assertIn(f"fix {rel}", out)
+                self.assertEqual(self.read(rel), bad)
+                self.assertEqual(self.read(".openbravo-kit/run/installed.json"), man)
+                skills = ".claude/skills" if name == "claude" else ".agents/skills"
+                self.assertTrue((self.ws / skills / "ob-start/SKILL.md").is_file())
+        (self.ws / ".claude/settings.local.json").write_text("{broken")
+        ok, out = self.install("claude")
+        self.assertFalse(ok)
+        self.assertIn("fix .claude/settings.local.json (not valid JSON)", out)
+        self.assertEqual(self.read(".claude/settings.local.json"), "{broken")
+
     def test_remove_deletes_files_it_created(self):
         for name in ob_agents.AGENTS:
             self.install(name)

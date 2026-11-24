@@ -184,15 +184,18 @@ def set_hooks(hooks: dict, want: dict):
             hooks.setdefault(ev, []).append(group)
 
 
-def set_list(lst: list, want: list, rec: list):
-    """Add want's values that are missing (recording them) and drop recorded values no longer wanted."""
-    lst[:] = [v for v in lst if v in want or v not in rec]
+def set_list(lst: list, want: list, rec: list, adopt=False):
+    """Add want's missing values (recording them) and drop kit values no longer wanted: recorded ones and any naming
+    the kit folder. adopt (first install over v2 or install.py's merge) also records wanted values already present."""
+    lst[:] = [v for v in lst if v in want or (v not in rec and KIT not in str(v))]
     rec[:] = [v for v in rec if v in want]
     for v in want:
         if v not in lst:
             lst.append(v)
-            if v not in rec:
-                rec.append(v)
+        elif not adopt:
+            continue
+        if v not in rec:
+            rec.append(v)
 
 
 def _prune(d: dict, *keys):
@@ -208,11 +211,11 @@ def claude_settings(ws, cfg):
             for ev, m, arg in CLAUDE_HOOKS}
 
     def edit(text, rec, add=True):
-        s = _json(text)
+        s, adopt = _json(text), add and not rec
         perms = s.setdefault("permissions", {})
-        set_list(perms.setdefault("allow", []), ALLOW if add else [], rec.setdefault("allow", []))
+        set_list(perms.setdefault("allow", []), ALLOW if add else [], rec.setdefault("allow", []), adopt)
         set_list(perms.setdefault("additionalDirectories", []), claude_dirs(ws, cfg) if add else [],
-                 rec.setdefault("additionalDirectories", []))
+                 rec.setdefault("additionalDirectories", []), adopt)
         set_hooks(s.setdefault("hooks", {}), want if add else {})
         for keys in (("permissions", "allow"), ("permissions", "additionalDirectories"), ("hooks",)):
             _prune(s, *keys)
@@ -233,7 +236,8 @@ def claude_imports(ws):
         return text + ("\n" if text and not text.endswith("\n") else "") + "".join(l + "\n" for l in new)
 
     def remove(text, rec):
-        kept = [l for l in text.splitlines() if l not in rec.get("lines", [])]
+        kept = [l for l in text.splitlines()  # an @-import of the kit folder is the kit's, recorded or not
+                if l not in rec.get("lines", []) and not (l.startswith("@") and KIT in l)]
         return "\n".join(kept) + "\n" if any(l.strip() for l in kept) else None
 
     return Shared("CLAUDE.local.md", False, add, remove, "\n".join(IMPORTS))
@@ -407,6 +411,17 @@ def _delete_owned(ws, rels, owned: dict, kept_by: set):
     return changed
 
 
+def _dry_run(sh, fn, text, rec):
+    """Run a shared-file edit on a copy; returns the problem as a message ("" when it would work)."""
+    try:
+        fn(text, json.loads(json.dumps(rec)))
+    except ValueError as e:
+        return f"fix {sh.rel} (not valid JSON): {e}"
+    except (TypeError, AttributeError, KeyError) as e:
+        return f"fix {sh.rel} (unexpected layout: {e.__class__.__name__}: {e})"
+    return ""
+
+
 def install_agent(name, ws: Path, cfg: dict, allow_unguarded=False) -> tuple[bool, list[str]]:
     """Write one agent's layer. Returns (installed?, messages)."""
     ws = Path(ws).resolve()
@@ -417,15 +432,15 @@ def install_agent(name, ws: Path, cfg: dict, allow_unguarded=False) -> tuple[boo
     for sh in shared:
         p, why = ws / sh.rel, ""
         if is_tracked(p):
-            why = "is tracked in git and the kit never edits team files"
+            why = f"{sh.rel} is tracked in git and the kit never edits team files"
         else:
             try:
-                sh.add(_read(p), json.loads(json.dumps(mine["entries"].get(sh.rel, {}))))  # dry run on a copy
+                why = _dry_run(sh, sh.add, _read(p), mine["entries"].get(sh.rel, {}))
             except Conflict as e:
-                why = str(e)
+                why = f"{sh.rel} {e}"
         if why:
             blocked.add(sh.rel)
-            msgs.append(f"{sh.rel} {why}. Add this by hand:\n{sh.hint}")
+            msgs.append(f"{why}. Add this by hand:\n{sh.hint}")
     if any(sh.guard and sh.rel in blocked for sh in shared) and not allow_unguarded:
         return False, msgs + [f"{name} NOT installed: its safety hooks cannot be written. Fix the above, or rerun with "
                               "--allow-unguarded to install its skills and rules without the guards."]
@@ -471,7 +486,11 @@ def refresh(ws: Path, cfg: dict) -> list[str]:
             msgs.append(f"{sh.rel} is tracked in git; not updated. Its kit entries should now read:\n{sh.hint}")
             continue
         try:
-            _write(ws, sh.rel, sh.add(_read(p), man[agent]["entries"][sh.rel]))
+            bad = _dry_run(sh, sh.add, _read(p), man[agent]["entries"][sh.rel])
+            if bad:
+                msgs.append(bad + "; not updated.")
+            else:
+                _write(ws, sh.rel, sh.add(_read(p), man[agent]["entries"][sh.rel]))
         except Conflict as e:
             msgs.append(f"{sh.rel} {e}; not updated.")
     _save(ws, man)
@@ -486,14 +505,16 @@ def remove_agent(name, ws: Path, cfg: dict, remaining: set[str]) -> list[str]:
     mine = man.get(name)
     if not mine:
         return []
+    shared = [sh for sh in shared_files(name, ws, cfg) if sh.rel in mine.get("entries", {}) and (ws / sh.rel).is_file()]
+    bad = [m for sh in shared for m in [_dry_run(sh, sh.remove, (ws / sh.rel).read_text(), mine["entries"][sh.rel])] if m]
+    if bad:  # checked before deleting anything: a half-removed agent is worse than none
+        return bad + [f"{name} not removed; nothing was changed."]
     msgs = []
     others = {r for a in remaining if a != name for r in man.get(a, {}).get("files", {})}
     for rel in _delete_owned(ws, list(mine["files"]), mine["files"], others):
         msgs.append(f"{rel}: kept because you changed it (or it is tracked in git); delete it yourself if unwanted.")
-    for sh in shared_files(name, ws, cfg):
+    for sh in shared:
         p = ws / sh.rel
-        if sh.rel not in mine.get("entries", {}) or not p.is_file():
-            continue
         if is_tracked(p):
             msgs.append(f"{sh.rel} is tracked in git; remove the kit's entries by hand:\n{sh.hint}")
             continue
