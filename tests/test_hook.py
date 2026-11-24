@@ -368,13 +368,20 @@ class HookTest(unittest.TestCase):
 
     def test_codex_post_edit_sync(self):
         (self.ob / "WebContent/web").mkdir(parents=True)
-        (self.ob / "WebContent/web/a.js").write_text("x")
-        d = self.cx("post-apply_patch", command=self.patch(("Update File", self.ob / "WebContent/web/a.js")))
+        js = self.ob / "modules/com.acme.pos/web/com.acme.pos/js/popup.js"
+        d = self.cx("post-apply_patch", command=self.patch(("Update File", js)))
         code, out, _ = self.run_hook("post", d, agent="codex")
         self.assertEqual(code, 0)
-        if out:
-            self.assertIn("additionalContext", json.loads(out)["hookSpecificOutput"])
+        self.assertIn("Synced", json.loads(out)["hookSpecificOutput"]["additionalContext"])
         self.assertEqual(self.run_hook("post", self.cx("post-Bash"), agent="codex")[0], 0)
+
+    def test_codex_deny_mode_reason_has_terminal_sentence(self):
+        cfg = json.loads((self.kit / "config.json").read_text())
+        (self.kit / "config.json").write_text(json.dumps(dict(cfg, bash_guard_mode="deny")))
+        for name, cmd in (("pre-Bash", "rm -rf build"), ("pre-Bash-ant_update_db", None)):
+            reason = self.cx_denied(self.cx_run(name, **({"command": cmd} if cmd else {})))
+            self.assertTrue(reason.endswith("If you really want this, run it yourself in your terminal."), reason)
+            self.assertNotIn("`!", reason)
 
     def test_codex_session_has_rules(self):
         notes = self.kit / "agent-notes"

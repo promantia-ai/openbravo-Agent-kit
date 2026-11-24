@@ -325,8 +325,11 @@ def codex_render(v: Verdict, ev: Event) -> tuple[str, int]:
             return "", 0  # Codex's own rule prompts the user
         v = Verdict("deny", v.reason + ". If you really want this, run it yourself in your terminal.")
     if v.decision == "deny":
+        reason = v.reason.replace(" If you really want this, run it yourself with `! <command>`.", "")  # Codex has no `!`
+        if "run it yourself in your terminal" not in reason:
+            reason = reason.rstrip(".") + ". If you really want this, run it yourself in your terminal."
         return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                  "permissionDecisionReason": v.reason}}), 0
+                                                  "permissionDecisionReason": reason}}), 0
     return "", 0
 
 
