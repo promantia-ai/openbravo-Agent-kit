@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Which /ob-start steps are still open. ob_hook.py puts reminder() into every session start; silent when none are.
+"""Which /ob-start (Codex: $ob-start) steps are still open. ob_hook.py puts reminder() into every session start; silent when none are.
 
   ob_status.py          the open steps as a plain checklist
   ob_status.py --done   /ob-start step 7: record that the doctor, first build and login were done
@@ -70,7 +70,7 @@ def main(argv):
         cfg = json.loads(f.read_text())
         cfg["setup_done"] = True
         f.write_text(json.dumps(cfg, indent=2))
-        print("Setup marked done; sessions no longer show the /ob-start reminder unless something new is open.")
+        print("Setup marked done; sessions no longer show the /ob-start (Codex: $ob-start) reminder unless something new is open.")
         return 0
     todo = open_steps(kit, project / "docs/ob/architecture.md")
     print("\n".join(["Openbravo setup: still open"] + [f"  - {t}" for t in todo] + ["Run /ob-start (Codex: $ob-start) to continue."])

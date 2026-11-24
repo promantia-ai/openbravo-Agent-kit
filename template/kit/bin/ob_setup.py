@@ -53,7 +53,7 @@ BUILD_SIGNATURES = [
 
 
 # what makes an agent load (or re-approve) its hook config
-HOOK_FIX = {"claude": "restart claude in this instance",
+HOOK_FIX = {"claude": "restart the agent session in this instance",
             "codex": "trust this project in Codex, then run /hooks and approve the kit's hooks",
             "antigravity": "restart agy, or reopen the folder in Antigravity"}
 
@@ -199,7 +199,7 @@ def cmd_check(cfg, a):
     # Tomcat
     home, base = t.get("catalina_home"), t.get("catalina_base")
     if not home or not Path(home, "bin/catalina.sh").is_file():
-        probs.append(f"Tomcat: not found at {home}. Run: ob_scan.py --catalina-home <dir> (changing the Tomcat home or base needs the developer at a real terminal: show the line if the scanner refuses and let them run it)")
+        probs.append(f"Tomcat: not found at {home}. Run: ob_scan.py --catalina-home <dir> (changing the Tomcat home or base, or adding a new folder, needs the developer at a real terminal: show the line if the scanner refuses and let them run it)")
     else:
         ok.append(f"Tomcat: {home} ({tomcat_version(home) or '?'}), base {base}, http port {ob_deploy.http_port(base)}")
         for var, val in (("CATALINA_HOME", os.environ.get("CATALINA_HOME")), ("CATALINA_BASE", os.environ.get("CATALINA_BASE"))):

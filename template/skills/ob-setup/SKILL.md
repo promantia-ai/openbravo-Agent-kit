@@ -11,7 +11,7 @@ show what a step will do, run it only after the user agrees, then re-check.
 1. **Doctor**: `ob_setup.py check`. Go through "Problems" in the order printed and offer the fix for each:
    - Wrong or missing JDK: show the "JDKs found" list and the build-log diagnosis; ask which JDK to use, then
      `python3 .openbravo-kit/bin/ob_scan.py --java-home <dir>`. If no JDK fits, tell the user what to install; don't install it yourself.
-   - Tomcat: `ob_scan.py --catalina-home <dir>` (and `--catalina-base` if separate). Changing the Tomcat home or base needs the developer
+   - Tomcat: `ob_scan.py --catalina-home <dir>` (and `--catalina-base` if separate). Changing the Tomcat home or base, or adding a new folder, needs the developer
      at a real terminal: if the scanner refuses, show the printed line and let the developer run it in their own terminal.
    - Shell `JAVA_HOME` / `CATALINA_*` pointing elsewhere: harmless when builds go through `ob_deploy.py ant`; mention it once.
    - `source.path` wrong: `ob_setup.py properties --set source.path=<instance root>` (dry run), then add `--apply`.

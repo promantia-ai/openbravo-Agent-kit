@@ -7,7 +7,7 @@ description: Make finished Openbravo changes visible in the running instance wit
 
 All commands run from the instance root. `ob_deploy.py` uses this instance's JDK and Tomcat from `.openbravo-kit/config.json`,
 not whatever the shell has in `JAVA_HOME` / `CATALINA_HOME`. If the config has no Tomcat or JDK, ask the user for them
-and rerun `python3 .openbravo-kit/bin/ob_scan.py --catalina-home <dir> --java-home <jdk>` (changing the Tomcat home or base needs the developer at a real terminal: if the scanner refuses, show the printed line and let them run it themselves).
+and rerun `python3 .openbravo-kit/bin/ob_scan.py --catalina-home <dir> --java-home <jdk>` (changing the Tomcat home or base, or adding a new folder, needs the developer at a real terminal: if the scanner refuses, show the printed line and let them run it themselves).
 
 1. **See what changed and what it needs**:
    `python3 .openbravo-kit/bin/ob_deploy.py status`

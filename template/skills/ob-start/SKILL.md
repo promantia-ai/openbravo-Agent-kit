@@ -38,7 +38,7 @@ Follow the ob-setup skill (`/ob-setup`, in Codex `$ob-setup`), step 1 (doctor). 
 Check `server_mode` (`ob_deploy.py mode`). If install could not ask, ask the user now: **standalone** (the agent runs Tomcat;
 no Eclipse needed, any IDE can attach to port 8000) or **eclipse** (Eclipse's server runs it). Set it with
 `ob_deploy.py mode <choice>`. For eclipse, do the build below, then follow the ob-eclipse skill (`/ob-eclipse`, in Codex `$ob-eclipse`) and let Eclipse start the server.
-- No database yet: `/ob-setup` step 3 (`ob_setup.py commands`) and run its commands one by one.
+- No database yet: the ob-setup skill (`/ob-setup`, in Codex `$ob-setup`) step 3 (`ob_setup.py commands`) and run its commands one by one.
 - Webapp missing or the last build failed: `python3 .openbravo-kit/bin/ob_deploy.py ant smartbuild`. If it fails,
   read the summary, run the doctor again (it diagnoses JDK and missing-class errors) and fix the cause before going on.
 - Start: `ob_deploy.py tomcat start` (server_mode eclipse: the user starts it in Eclipse). Report
@@ -75,6 +75,6 @@ Write answers as short bullets under each heading. Unknown → `?` plus who migh
 
 ## 7. Hand over
 When items 4 and 5 are done (the user confirmed the login), run `python3 .openbravo-kit/bin/ob_status.py --done`.
-Until then, and while any other item is open, every session starts with a reminder to run /ob-start.
+Until then, and while any other item is open, every session starts with a reminder to run the ob-start skill (`/ob-start`, in Codex `$ob-start`).
 Report: the six items with their state, open problems, and anything that needs someone else (access, a DB dump,
-an answer). End with the next move: "Give me a ticket or requirement and I'll start with /ob-customize."
+an answer). End with the next move: "Give me a ticket or requirement and I'll start with the ob-customize skill (`/ob-customize`, in Codex `$ob-customize`)."

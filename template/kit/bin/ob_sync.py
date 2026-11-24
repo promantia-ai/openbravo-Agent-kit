@@ -26,13 +26,13 @@ def handle(path, cfg):
                 live = any(not c.startswith(str(Path(cfg["openbravo_root"], "WebContent"))) for c in copied)
                 where = "WebContent and the live webapp" if live else "WebContent only (no live webapp found)"
                 if (cfg.get("instance") or {}).get("deploy_mode") == "war":
-                    return f"Synced {rel} to {where}, but deploy.mode=war: run /ob-deploy to rebuild the war."
+                    return f"Synced {rel} to {where}, but deploy.mode=war: run /ob-deploy (Codex: $ob-deploy) to rebuild the war."
                 if pkg in (cfg.get("in_development") or []):
                     return f"Synced {rel} to {where}. {pkg} is In Development: reload the browser to see it."
                 return (f"Synced {rel} to {where}. {pkg} is not In Development, so Openbravo serves cached JS: "
-                        "Tomcat restart needed for it to show (/ob-deploy).")
+                        "Tomcat restart needed for it to show (/ob-deploy, Codex: $ob-deploy).")
             if kind in ("build", "db", "skin"):
-                return f"{pkg}/{rel} is a {kind} change: run /ob-deploy when the change is complete."
+                return f"{pkg}/{rel} is a {kind} change: run /ob-deploy (Codex: $ob-deploy) when the change is complete."
             return None
     return None
 

@@ -2,7 +2,7 @@
 
 You do not need Eclipse: the agent builds with ant and runs Tomcat itself (the ob-deploy skill: `/ob-deploy`, in Codex `$ob-deploy`), with a debug port (JPDA, default
 8000) that any IDE can attach to. Use Eclipse if you want its Java navigation, refactoring and an Eclipse-run server with
-hot-swap in Debug. `/ob-eclipse` prepares the project files and walks you through the clicks; the agent never touches
+hot-swap in Debug. The ob-eclipse skill (`/ob-eclipse`, in Codex `$ob-eclipse`) prepares the project files and walks you through the clicks; the agent never touches
 Eclipse's workspace `.metadata`.
 
 ## Choose the Eclipse version

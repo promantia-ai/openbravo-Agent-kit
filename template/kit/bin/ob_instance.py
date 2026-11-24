@@ -155,9 +155,9 @@ def tomcat_processes(proc="/proc"):
 
 
 SERVER_MODES = {
-    "standalone": "the agent runs Tomcat itself (ant build -> <tomcat>/webapps, start/stop/restart, debug port 8000 for any "
+    "standalone": "The agent runs Tomcat itself (ant build -> <tomcat>/webapps, start/stop/restart, debug port 8000 for any "
                   "IDE). No Eclipse needed; Eclipse can still edit and attach as a remote debugger.",
-    "eclipse": "Eclipse's server runs Tomcat (it publishes to its own wtpwebapps copy). the agent builds with ant but never "
+    "eclipse": "Eclipse's server runs Tomcat (it publishes to its own wtpwebapps copy). The agent builds with ant but never "
                "starts or stops Tomcat; it tells you when to restart the server in Eclipse.",
 }
 

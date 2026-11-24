@@ -25,7 +25,7 @@ Check, citing `file:line`:
 5. **AD hygiene**: AD changes exported into the owning module (`src-db/database/sourcedata/*.xml`), `EM_<PREFIX>_` naming,
    no hand-written UUIDs, module dependencies declared for what it uses (every module whose classes or entities
    the new code imports must be in the dependency tree; module-map.md "Upgrade risks" lists existing gaps).
-6. **Render**: the change was deployed the right way (/ob-deploy) and the scenario was tested, or the gap is stated.
+6. **Render**: the change was deployed the right way (/ob-deploy, in Codex `$ob-deploy`) and the scenario was tested, or the gap is stated.
 
 Output: findings ordered by severity (blocker / should fix / note), each one line plus location and the fix. Say "no
 findings" when clean. Don't restate the diff.

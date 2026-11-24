@@ -30,7 +30,7 @@ If the trigger moment or expected result is unclear, ask one question before goi
 ## 4. Write the plan and wait for approval
 Write `docs/ob/changes/<ticket>-<slug>/plan.md`:
 moment · owning module · rung and mechanism per layer · the core/vendor example file followed · files to add or change
-(per repo) · AD changes as UI steps (window → tab → field) · how it will be rendered (`/ob-deploy` steps, DB update or not) ·
+(per repo) · AD changes as UI steps (window → tab → field) · how it will be rendered (ob-deploy skill steps: `/ob-deploy`, in Codex `$ob-deploy`, DB update or not) ·
 how to test the scenario · upgrade risk. Show a short summary and the path. Don't change AD, DB or code until the user agrees.
 
 ## 5. Implement
