@@ -112,6 +112,39 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(self.has(*self.CLAUDE), [True] * 3)  # never left without any agent
         self.assertEqual(self.cfg()["agents"], ["claude"])
 
+    def test_failed_first_install_is_not_claude(self):
+        cfgtoml = self.ob / ".codex/config.toml"
+        cfgtoml.parent.mkdir()
+        cfgtoml.write_text("[features]\nweb_search = true\n")
+        self.assertIn("No agent installed", self.install("--agent", "codex", rc=1))
+        out = self.install("--agent", "codex", rc=1)  # still conflicting: no claim that Claude was installed
+        self.assertNotIn("Removing claude", out)
+        cfgtoml.write_text("")
+        out = self.install("--agent", "codex")
+        self.assertNotIn("Removing claude", out)
+        self.assertEqual(self.has(*self.CODEX), [True] * 3)
+        self.assertEqual(self.has(*self.CLAUDE), [False] * 3)
+        self.assertEqual(self.cfg()["agents"], ["codex"])
+
+    def test_plain_rerun_after_failed_first_install(self):
+        cfgtoml = self.ob / ".codex/config.toml"
+        cfgtoml.parent.mkdir()
+        cfgtoml.write_text("[features]\nweb_search = true\n")
+        self.install("--agent", "codex", rc=1)
+        out = self.install()  # nothing recorded: no terminal -> claude, nothing to remove
+        self.assertNotIn("Removing", out)
+        self.assertEqual(self.cfg()["agents"], ["claude"])
+
+    def test_v2_switch_stops_when_claude_layer_unreadable(self):
+        self.make_v2()
+        (self.ob / ".claude/settings.local.json").write_text("{broken")
+        out = self.install("--agent", "codex", "--yes", rc=1)
+        self.assertIn(".claude/settings.local.json", out)
+        self.assertFalse((self.ob / ".codex").exists())
+        self.assertNotIn("agents", self.cfg())
+        self.assertEqual((self.ob / ".claude/settings.local.json").read_text(), "{broken")
+        self.assertIn("@.openbravo-kit/rules.md", (self.ob / "CLAUDE.local.md").read_text())
+
     def test_exclude_and_clean_status_per_agent(self):
         base = self.status()  # the fixture's own untracked files
         for name in install.ob_agents.AGENTS:

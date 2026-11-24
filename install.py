@@ -83,7 +83,10 @@ def drop_legacy(path, shared=False):
     v1 also left them in the shared settings.json, where they would run every hook twice."""
     if not path.is_file():
         return False
-    s = json.loads(path.read_text())
+    try:
+        s = json.loads(path.read_text())
+    except ValueError:  # left as it is: installing or removing that agent names the file to fix
+        return False
     before = json.dumps(s, sort_keys=True)
     old = set(LEGACY_COMMANDS)
     allow = s.get("permissions", {}).get("allow")
@@ -135,12 +138,22 @@ def manifest(ws):
     return json.loads(f.read_text()) if f.is_file() else None
 
 
+def has_claude_layer(ws):
+    """A Claude layer a v2 (or interrupted) install left: its kit folder, skills, or kit entries in its local files."""
+    return ((ws / ".claude/openbravo").is_dir() or (ws / ".claude/skills/ob-start").is_dir()
+            or any(re.search(r"\.openbravo-kit|\.claude/openbravo", f.read_text())
+                   for f in (ws / ".claude/settings.local.json", ws / "CLAUDE.local.md") if f.is_file()))
+
+
 def recorded_agents(ws):
-    """The agents config.json lists; an install without the list is v2 (Claude only). Nothing installed: []."""
+    """The agents config.json lists. Without the list: v2 (Claude only) if a Claude layer is there, else nothing
+    (a first install that failed or was interrupted)."""
     for d in (".openbravo-kit", ".claude/openbravo"):
         if (ws / d / "config.json").is_file():
-            return json.loads((ws / d / "config.json").read_text()).get("agents", ["claude"])
-    return []
+            agents = json.loads((ws / d / "config.json").read_text()).get("agents")
+            if agents is not None:
+                return agents
+    return ["claude"] if has_claude_layer(ws) else []
 
 
 def ask_agents():
@@ -176,7 +189,10 @@ def confirm_removal(ws, desired, removed, yes):
 def switch_agents(ws, cfg, desired, removed, allow_unguarded):
     """Install the desired agents, then remove the others; returns the agents now installed ([] = none)."""
     if "claude" in removed and manifest(ws) is None:  # v2: record its Claude layer so removal knows what is the kit's
-        ob_agents.install_agent("claude", ws, cfg)
+        ok, msgs = ob_agents.install_agent("claude", ws, cfg)
+        if not ok:
+            print("\n".join(msgs))
+            sys.exit("Stopped: the v2 Claude layer cannot be read, so nothing was removed or added. Fix the above and rerun.")
     failed = []
     for n in desired:
         ok, msgs = ob_agents.install_agent(n, ws, cfg, allow_unguarded)
