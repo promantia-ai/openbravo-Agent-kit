@@ -17,6 +17,7 @@ import guard_bash  # noqa: E402
 import ob_hook  # noqa: E402
 
 FIX = test_instance.ROOT / "tests/fixtures/payloads/claude"
+CODEX = test_instance.ROOT / "tests/fixtures/payloads/codex"
 
 
 class HookTest(unittest.TestCase):
@@ -266,6 +267,130 @@ class HookTest(unittest.TestCase):
         for cmd in ("python3 .openbravo-kit/bin/ob_deploy.py status", "ant smartbuild", "ant compile.web"):
             with self.subTest(cmd=cmd):
                 self.assertTrue(ob_hook.is_preapproved(cmd))
+
+    # ---- Codex (payloads recorded from Codex 0.171)
+    def cx(self, name, **tool_input):
+        d = json.loads((CODEX / f"{name}.json").read_text().replace("/OB", str(self.ob)))
+        d.setdefault("tool_input", {}).update(tool_input)
+        return d
+
+    def cx_run(self, name, mode=None, **ti):
+        d = self.cx(name, **ti)
+        if mode is not None:
+            d["permission_mode"] = mode
+        d.setdefault("tool_input", {})
+        return self.run_hook("pre", d, agent="codex")
+
+    def cx_denied(self, res):
+        code, out, _ = res
+        self.assertEqual(code, 0)
+        hso = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual(hso["permissionDecision"], "deny")
+        return hso["permissionDecisionReason"]
+
+    def patch(self, *files):
+        return "*** Begin Patch\n" + "".join(f"*** {h}: {p}\n+x\n" for h, p in files) + "*** End Patch"
+
+    def test_codex_recorded_fixtures_allowed(self):
+        for n in ("pre-apply_patch", "pre-apply_patch-multi", "pre-Bash", "pre-Bash-redirect", "pre-Bash-ant_smartbuild",
+                  "pre-collaborationspawn_agent", "pre-collaborationwait_agent"):
+            with self.subTest(n=n):
+                self.assertEqual(self.cx_run(n), (0, "", ""))
+        self.assertEqual(self.errors(), "")
+
+    def test_codex_patch_core_denied(self):
+        patch = self.patch(("Add File", self.repo_a / "com.acme.pos/a.txt"), ("Update File", self.ob / "src-core/X.java"))
+        self.assertIn("src-core/X.java", self.cx_denied(self.cx_run("pre-apply_patch", command=patch)))
+
+    def test_codex_patch_move_into_core_denied(self):
+        patch = self.patch(("Update File", self.repo_a / "com.acme.pos/a.txt"), ("Move to", self.ob / "src-core/b.txt"))
+        self.cx_denied(self.cx_run("pre-apply_patch", command=patch))
+
+    def test_codex_patch_custom_allowed(self):
+        patch = self.patch(("Add File", self.repo_a / "com.acme.pos/a.txt"))
+        self.assertEqual(self.cx_run("pre-apply_patch", command=patch), (0, "", ""))
+
+    def test_codex_patch_via_shell_core_denied(self):
+        cmd = "apply_patch <<'EOF'\n" + self.patch(("Add File", "src-core/e.txt")) + "\nEOF"
+        self.cx_denied(self.cx_run("pre-Bash-heredoc_patch", command=cmd))
+
+    def test_codex_db_target_passthrough(self):
+        res = self.cx_run("pre-Bash-ant_update_db")
+        if ob_hook.CODEX_PASSTHROUGH:
+            self.assertEqual(res, (0, "", ""))
+        else:
+            self.cx_denied(res)
+
+    def test_codex_db_denied_unless_prompting(self):
+        for mode in ("bypassPermissions", "never", ""):
+            with self.subTest(mode=mode):
+                self.assertIn("run it yourself", self.cx_denied(self.cx_run("pre-Bash-ant_update_db", mode=mode)))
+        d = self.cx("pre-Bash-ant_update_db")
+        del d["permission_mode"]
+        self.cx_denied(self.run_hook("pre", d, agent="codex"))
+
+    def test_codex_db_disguised_denied(self):
+        for cmd in ("env X=1 ant update.database", "/usr/bin/ant update.database",
+                    "python3 ./.openbravo-kit/bin/ob_deploy.py ant update.database",
+                    "cd x && ant update.database", "ant update.database; rm -rf y", "ant update.database | tee x",
+                    "ant update.database $(id)"):
+            with self.subTest(cmd=cmd):
+                self.cx_denied(self.cx_run("pre-Bash", command=cmd))
+
+    def test_codex_rm_denied(self):
+        self.assertIn("Openbravo safety check", self.cx_denied(self.cx_run("pre-Bash", command="rm -rf build")))
+
+    def test_codex_interactive_shell_denied(self):
+        self.cx_denied(self.cx_run("pre-Bash", command="bash"))
+
+    def test_prompt_rule_covers(self):
+        self.assertTrue(ob_hook.prompt_rule_covers("ant update.database"))
+        self.assertTrue(ob_hook.prompt_rule_covers(["ant", "smartbuild", "-Dlocal=no"]))
+        self.assertFalse(ob_hook.prompt_rule_covers("ant smartbuild"))
+        self.assertFalse(ob_hook.prompt_rule_covers("ant update.database; ls"))
+
+    def test_codex_helper_agent_tools_noop(self):
+        for n in ("collaborationspawn_agent", "collaborationwait_agent"):
+            self.assertEqual(self.cx_run(f"pre-{n}"), (0, "", ""))
+            self.assertEqual(self.run_hook("post", self.cx(f"post-{n}"), agent="codex"), (0, "", ""))
+        self.assertEqual(self.errors(), "")
+
+    def test_codex_unknown_tool_guarded_path_denied(self):
+        d = self.cx("pre-collaborationspawn_agent")
+        d["tool_name"], d["tool_input"] = "FancyEdit", {"target": str(self.ob / "src-core/A.java")}
+        self.cx_denied(self.run_hook("pre", d, agent="codex"))
+        self.assertIn("FancyEdit", self.errors())
+
+    def test_codex_guard_exception_denies(self):
+        with mock.patch.object(guard_bash, "decide_reasons", side_effect=RuntimeError("boom")):
+            self.cx_denied(self.cx_run("pre-Bash"))
+        self.assertIn("boom", self.errors())
+
+    def test_codex_post_edit_sync(self):
+        (self.ob / "WebContent/web").mkdir(parents=True)
+        (self.ob / "WebContent/web/a.js").write_text("x")
+        d = self.cx("post-apply_patch", command=self.patch(("Update File", self.ob / "WebContent/web/a.js")))
+        code, out, _ = self.run_hook("post", d, agent="codex")
+        self.assertEqual(code, 0)
+        if out:
+            self.assertIn("additionalContext", json.loads(out)["hookSpecificOutput"])
+        self.assertEqual(self.run_hook("post", self.cx("post-Bash"), agent="codex")[0], 0)
+
+    def test_codex_session_has_rules(self):
+        notes = self.kit / "agent-notes"
+        notes.mkdir()
+        (notes / "codex.md").write_text("CODEX-NOTES")
+        (self.kit / "rules.md").write_text("THE-RULES")
+        (self.kit / "run").mkdir(exist_ok=True)
+        (self.kit / "run/hook-errors.log").write_text("x\n")
+        _, out, _ = self.run_hook("session", self.cx("session-SessionStart"), agent="codex")
+        hso = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual(hso["hookEventName"], "SessionStart")
+        for t in ("THE-RULES", "CODEX-NOTES", "hook-errors.log"):
+            self.assertIn(t, hso["additionalContext"])
+        (notes / "codex.md").unlink()
+        _, out, _ = self.run_hook("session", self.cx("session-SessionStart"), agent="codex")
+        self.assertIn("THE-RULES", json.loads(out)["hookSpecificOutput"]["additionalContext"])
 
 
 if __name__ == "__main__":

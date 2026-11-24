@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import traceback
@@ -39,18 +40,19 @@ PROMPT_CMDS = _DB_ANT + [["python3", f"{KIT}/bin/ob_deploy.py"] + c for c in _DB
 UNSAFE_CHARS = ("`", "$", "<(", ">(", "<", ">", "\n")
 ANT_UNSAFE = ("-f", "-file", "-buildfile", "-lib", "-propertyfile")
 REGISTRY = "~/.config/openbravo-kit/instances.json"  # JSON list of instance roots (install.py registers them)
-HOOK_FILES = {"claude": ".claude/settings.local.json"}  # hashed into the stamp: hooks not seen since a config change
+HOOK_FILES = {"claude": ".claude/settings.local.json", "codex": ".codex/hooks.json"}  # hashed into the stamp: hooks not seen since a config change
 ECLIPSE_META = re.compile(r"(^|/)(\.project|\.classpath)$|(^|/)\.settings(/|$)")
 
 
 @dataclass
 class Event:
-    kind: str  # edit | shell | post_edit | post_shell | session | unknown
+    kind: str  # edit | shell | post_edit | post_shell | session | noop | unknown
     tool: str
     paths: list[str]
     command: str
     cwd: str
     project: Path | None
+    mode: str = ""  # Codex permission_mode ("default" when Codex itself prompts)
 
 
 @dataclass
@@ -265,8 +267,72 @@ def claude_render(v: Verdict, ev: Event) -> tuple[str, int]:
     return "", 0
 
 
+# Codex passes our "ask" through (empty output) only where its own prompt rule covers the command and it is prompting
+CODEX_PASSTHROUGH = True
+
+
+def prompt_rule_covers(cmd) -> bool:
+    """Would a Codex prefix rule built from PROMPT_CMDS match this raw command (one segment, tokens unstripped)?"""
+    try:
+        if isinstance(cmd, str):
+            if any(c in cmd for c in "`$\n"):
+                return False
+            lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+            lex.whitespace_split = True
+            cmd = list(lex)
+    except ValueError:
+        return False
+    if any(set(t) <= set("();<>|&") for t in cmd):
+        return False
+    return any(list(cmd[:len(a)]) == a for a in PROMPT_CMDS)
+
+
+def codex_parse(data: dict, event: str) -> Event:
+    tool, ti = data.get("tool_name") or "", data.get("tool_input") or {}
+    cwd, post, paths, command = data.get("cwd") or os.getcwd(), event == "post", [], ""
+    if event == "session":
+        kind = "session"
+    elif tool == "apply_patch":
+        kind = "post_edit" if post else "edit"
+        paths = [absolute(p, cwd) for p in guard_bash.patch_paths(ti.get("command") or "")]
+    elif tool == "Bash":
+        kind, command = ("post_shell" if post else "shell"), ti.get("command") or ""
+    elif tool.startswith("collaboration"):  # helper-agent tools: they edit nothing themselves
+        kind = "noop"
+    else:
+        kind = "unknown"
+        if not post:
+            paths, command = arg_paths(ti, cwd), str(ti.get("command") or "")
+    return Event(kind, tool, paths, command, cwd, find_project(cwd, paths), str(data.get("permission_mode") or ""))
+
+
+def codex_render(v: Verdict, ev: Event) -> tuple[str, int]:
+    if ev.kind in ("post_edit", "post_shell", "session"):
+        ctx = v.context
+        if ev.kind == "session":
+            kit = ev.project / KIT
+            docs = []
+            for f in (kit / "rules.md", kit / "agent-notes/codex.md"):
+                try:
+                    docs.append(f.read_text())
+                except OSError:
+                    pass
+            ctx = "\n\n".join(docs + ([ctx] if ctx else []))
+        name = "SessionStart" if ev.kind == "session" else "PostToolUse"
+        return (json.dumps({"hookSpecificOutput": {"hookEventName": name, "additionalContext": ctx}}) if ctx else ""), 0
+    if v.decision == "ask":
+        if CODEX_PASSTHROUGH and ev.mode == "default" and prompt_rule_covers(ev.command):
+            return "", 0  # Codex's own rule prompts the user
+        v = Verdict("deny", v.reason + ". If you really want this, run it yourself in your terminal.")
+    if v.decision == "deny":
+        return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                  "permissionDecisionReason": v.reason}}), 0
+    return "", 0
+
+
 ADAPTERS: dict[str, tuple[Callable[[dict, str], Event], Callable[[Verdict, Event], tuple[str, int]]]] = {
     "claude": (claude_parse, claude_render),
+    "codex": (codex_parse, codex_render),
 }
 
 
