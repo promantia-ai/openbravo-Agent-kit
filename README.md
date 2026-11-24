@@ -1,6 +1,7 @@
 # openbravo-claude-starter
 
-Claude Code setup for any Openbravo ERP / Retail project. It makes Claude a local development companion that:
+Claude Code, Codex and Antigravity setup for any Openbravo ERP / Retail project. It makes the agent a local development
+companion that:
 1. **Is safe**: never edits core/vendor code (edit guard), and asks before anything destructive (file deletes, git history
    rewrites, DB drops, `update.database`, `export.database`, shell writes into core).
 2. **Knows what to extend**: maps every module to the repo it is linked from, and builds indexes of the Java types,
@@ -24,7 +25,7 @@ or SSH: `git@github.com:rajit-promantia/openbravo-claude-starter.git`). Without 
 (about 400 KB): `tar czf kit.tgz --exclude=__pycache__ --exclude=.git openbravo-claude-starter`, then `tar xzf kit.tgz -C ~/tools`.
 
 ### 2. Prerequisites
-- Linux (Tomcat process detection), Python 3.9+ (standard library only), Claude Code.
+- Linux (Tomcat process detection), Python 3.9+ (standard library only), and one or more of Claude Code, Codex, Antigravity.
 - The project's usual Openbravo stack: ant, the JDK its release needs, Tomcat, PostgreSQL. They do not have to work yet;
   `/ob-start` checks them and helps fix them.
 - The instance: the folder with `src-core/` and `build.xml`, with the project's repos cloned and their modules linked
@@ -35,24 +36,31 @@ or SSH: `git@github.com:rajit-promantia/openbravo-claude-starter.git`). Without 
 python3 ~/tools/openbravo-claude-starter/install.py /path/to/instance \
   --custom-prefix com.yourcompany \
   --catalina-home /path/to/tomcat \
-  --java-home /path/to/jdk
+  --java-home /path/to/jdk \
+  --agent claude
 ```
+Repeat `--agent` for more than one: `--agent claude --agent codex`. Without `--agent`, a first install asks which agents
+in a terminal (pressing Enter picks Claude) and installs Claude when there is no terminal; later runs keep the agents
+already installed. See [Supported agents](#supported-agents).
 | Option | Meaning |
 |---|---|
 | `--custom-prefix` | javapackage prefix of the project's own modules (repeatable). Needed for custom modules that are real folders in `modules/`; modules linked from repos are detected anyway, and you confirm repo roles later. |
+| `--agent` | `claude`, `codex` or `antigravity` (repeatable). Newly listed agents are added; installed agents you leave out are removed after a confirmation. |
+| `--yes` | skip that removal confirmation (needed when there is no terminal). |
+| `--allow-unguarded` | install an agent even when its safety hooks cannot be written. See [Supported agents](#supported-agents). |
 | `--catalina-home` / `--catalina-base` | the Tomcat this instance runs on. Optional: `/ob-start` asks if missing. |
 | `--java-home` | the JDK for ant and Tomcat. Optional: the doctor lists the JDKs it finds and diagnoses build-log JDK errors. |
-| `--server-mode` | who runs Tomcat: `standalone` (Claude builds, starts and restarts it; no Eclipse needed) or `eclipse` (Eclipse's server runs it; Claude never starts/stops it). Asked during install when omitted; change later with `ob_deploy.py mode`. |
+| `--server-mode` | who runs Tomcat: `standalone` (the agent builds, starts and restarts it; no Eclipse needed) or `eclipse` (Eclipse's server runs it; the agent never starts/stops it). Asked during install when omitted; change later with `ob_deploy.py mode`. |
 
-Everything is **local to you**: the rules import goes to `CLAUDE.local.md`, hooks/permissions to
-`.claude/settings.local.json`, notes to `docs/ob/`, and the kit's paths are added to `.git/info/exclude`, so nothing
-reaches the team's commits. Rerunning install is safe.
+Everything is **local to you**: shared state goes to `.openbravo-kit/`, notes to `docs/ob/`, each agent's skills, rules and
+hooks to its own folders (table below), and the kit's paths are added to `.git/info/exclude`, so nothing reaches the
+team's commits. Files the team tracks in git are never edited. Rerunning install is safe.
 
 ### 4. First session: `/ob-start`
 ```bash
-cd /path/to/instance && claude
+cd /path/to/instance && claude      # or: codex, agy
 ```
-Then type `/ob-start`. It takes you from a fresh install to a ready workspace, and resumes where it stopped if run again:
+Then type `/ob-start` (`$ob-start` in Codex). It takes you from a fresh install to a ready workspace, and resumes where it stopped if run again:
 1. map the installation and confirm which linked repos are yours (`/ob-map`), correct the inferred module roles;
 2. environment doctor (`/ob-setup`): JDK, Tomcat, properties, links, repo branches;
 3. first build and server start, with a login check;
@@ -60,7 +68,7 @@ Then type `/ob-start`. It takes you from a fresh install to a ready workspace, a
    environments and delivery, local data and test setup, terms, team conventions (never passwords or keys);
 5. hand over to `/ob-customize` for the first ticket.
 
-Until it is finished, every Claude session in the instance starts with a one-line reminder of the open steps.
+Until it is finished, every agent session in the instance starts with a one-line reminder of the open steps.
 
 ### 5. Daily use
 | Need | Command |
@@ -71,12 +79,12 @@ Until it is finished, every Claude session in the instance starts with a one-lin
 | Modules added, linked or upgraded | `/ob-map` |
 | Working in Eclipse | `/ob-eclipse` |
 
-Claude asks before anything destructive (deletes, git history rewrites, DB drops, `update.database`, `export.database`);
-answer each prompt. Core and vendor files cannot be edited at all; changes go into custom modules.
+The agent asks before anything destructive (deletes, git history rewrites, DB drops, `update.database`, `export.database`);
+answer each prompt (Codex blocks most of them instead, see below). Core and vendor files cannot be edited at all; changes go into custom modules.
 
 ### 6. Updating the kit
 `git -C ~/tools/openbravo-claude-starter pull` (or copy the newer folder over the old one), then rerun the same
-`install.py` command. Generated files are refreshed;
+`install.py` command (or just `install.py /path/to/instance` to keep the installed agents). Generated files are refreshed;
 `module-roles.md`, `docs/ob/architecture.md` and `docs/ob/changes/` are never overwritten.
 
 ### 7. When to rescan (`/ob-map`)
@@ -84,9 +92,64 @@ The indexes describe the code as it was at the last scan. Rescan after: linking,
 branches in several repos; upgrading Openbravo or a vendor module; installing a new release of the kit (install does it).
 `module-roles.md` and your notes survive every rescan.
 
+## Supported agents
+
+One instance can be set up for Claude Code, Codex and Antigravity (`agy`), each with the same skills, rules and guards.
+Skills are named `/ob-start`, `/ob-customize` and so on (`$ob-start` in Codex).
+
+| | Claude Code | Codex | Antigravity |
+|---|---|---|---|
+| Skills | `.claude/skills/ob-*` | `.agents/skills/ob-*` | `.agents/skills/ob-*` |
+| Rules in context | `@.openbravo-kit/rules.md` in `CLAUDE.local.md` | printed by the session-start hook | `.agents/rules/openbravo.md` |
+| Hooks | `.claude/settings.local.json` | `.codex/hooks.json` + `[features] hooks = true` in `.codex/config.toml` | `.agents/hooks.json` |
+| Pre-approved commands (kit scripts, `ant smartbuild`, `compile.development`, `compile.web`) | `permissions.allow` in settings | `.codex/rules/openbravo.rules` | in the hook |
+| Helper agents (`ob-tracer`, `ob-reviewer`) | `.claude/agents/ob-*.md` | `.codex/agents/ob-*.toml` (read-only by instruction, not enforced) | `.agents/agents/ob-*.md` (tools: `read_file` and `run_command`) |
+| Risky commands | ask | DB-changing ant targets ask through Codex's own prompt in its default approval mode; other risky commands are blocked with "run it yourself in your terminal" | always a forced prompt, even in auto mode |
+
+All files are merged, never replaced: the kit only adds and removes its own entries (those pointing at `ob_hook.py`, and files
+named `ob-*` or `openbravo.*`). A hook file tracked in git is never touched: that agent is not installed and install prints
+the entry to add by hand.
+
+### Codex: one-time steps
+1. Trust the project when Codex asks.
+2. Run `/hooks` and approve the kit's hooks. Do it again after each kit update that changes them. Without the approval Codex
+   runs without the guards.
+
+Trade-off: the kit turns network access on in Codex's workspace sandbox (and makes the Tomcat base and your confirmed custom
+repos outside the instance writable), so builds reach PostgreSQL and Tomcat. The hook therefore checks shell commands
+(on every agent it also stops piped or interactive `psql` and `apply_patch` run from a shell) and reports any change in
+core folders right after the command and again at session start. That report needs the Openbravo root to be a git
+repository; the doctor says when it is not.
+
+### Antigravity: permissions
+Antigravity keeps its sandbox in the app settings, which the kit does not change. Install prints `write_file(<path>)` entries
+for the custom repos outside the instance and the Tomcat base: add them there, and allow localhost network access, or
+builds and server steps prompt or fail. Install says "none yet" until `/ob-map` has confirmed custom repos; rerun install after it.
+`agy` in auto mode does not ask by itself (it ran `update.database` unprompted): the kit hook is what stops risky commands.
+
+### Switching and using two at once
+```bash
+python3 ~/tools/openbravo-claude-starter/install.py /path/to/instance --agent claude --yes
+```
+sets the installed agents to exactly the ones listed: new ones are added, the others are removed. The removal lists what
+goes first and asks; `--yes` skips the question (required without a terminal). The new agents are installed first: if one
+of them fails, nothing is removed and the old agent stays installed. Kept: module roles, repo roles, notes, server
+mode and `/ob-start` progress, because they live in `.openbravo-kit/` and `docs/ob/`, so the new agent carries on where the
+old one stopped. Several agents at once: `--agent claude --agent codex`. They share the same state in `.openbravo-kit/`.
+
+### `--allow-unguarded`
+If an agent's hook file cannot be written (tracked in git, or a Codex table that conflicts with the kit's), that agent is not
+installed at all: no skills or rules without guards. `--allow-unguarded` installs it anyway, **without** the safety hooks: core
+edits and destructive commands are then not stopped for that agent. Do not use it lightly; fix the hook file instead.
+
+### Removing an agent
+`install.py <instance> --agent <the agents to keep> --yes` deletes only that agent's kit files and entries (the table above;
+`.agents/skills/ob-*` goes when neither Codex nor Antigravity remains). A kit file you edited is kept and named.
+`.openbravo-kit/` and `docs/ob/` stay. To remove the last agent, delete `.openbravo-kit/` by hand as described under Uninstall.
+
 ## How a change flows (`/ob-customize`)
 
-1. **Moment**: Claude restates the requirement as "when <event> in <screen/process>, <do/block/show> <what>" and lists
+1. **Moment**: the agent restates the requirement as "when <event> in <screen/process>, <do/block/show> <what>" and lists
    the layers it touches (data, business rule, backoffice UI, POS, process/integration, print). One question if unclear.
 2. **Trace**: the `ob-tracer` agent finds where that moment happens in core/vendor code and which hook or extension
    point fires there, and which custom module already does something similar.
@@ -94,10 +157,10 @@ branches in several repos; upgrading Openbravo or a vendor module; installing a 
    as the example, files to change, AD changes as UI steps, how to deploy and test, upgrade risk.
    **Nothing is changed until you approve the plan.**
 4. **Implement** inside the owning custom module only.
-5. **Deploy and test** with `/ob-deploy`, then exercise the scenario (or Claude tells you exactly what to click).
+5. **Deploy and test** with `/ob-deploy`, then exercise the scenario (or the agent tells you exactly what to click).
 6. **Review** by the `ob-reviewer` agent, then `implementation.md` records files, commands, results and follow-ups.
 
-Claude picks the lowest rung of the extension ladder (`.claude/openbravo/extension-guide.md`) that covers the need,
+The agent picks the lowest rung of the extension ladder (`.openbravo-kit/extension-guide.md`) that covers the need,
 and says why if it climbs:
 
 | Rung | Mechanism | Upgrade risk |
@@ -111,7 +174,7 @@ and says why if it climbs:
 | 6 | core patch kept as a `.diff` in a custom repo | highest |
 
 Application Dictionary changes are made in the Openbravo UI (or dev-DB SQL) assigned to the custom module, then
-exported with `ant export.database` (the module must be **In Development**). Claude never hand-writes AD XML or UUIDs.
+exported with `ant export.database` (the module must be **In Development**). The agent never hand-writes AD XML or UUIDs.
 
 ## What each change needs to show up
 
@@ -119,36 +182,47 @@ exported with `ant export.database` (the module must be **In Development**). Cla
 
 | Changed | Step | Then |
 |---|---|---|
-| JS / CSS in a module `web/` folder | synced automatically as Claude edits (`ob_sync` hook) | reload the browser; POS: reload, clear site data if old code runs. Module not In Development: restart Tomcat |
+| JS / CSS in a module `web/` folder | synced automatically as the agent edits (`ob_sync` hook) | reload the browser; POS: reload, clear site data if old code runs. Module not In Development: restart Tomcat |
 | Java, config, libraries | `ob_deploy.py ant smartbuild` | restart Tomcat |
 | DB model or AD source data (`src-db/`) | `ob_deploy.py ant smartbuild -Dlocal=no` (asks first) | restart Tomcat |
 | AD changed in the UI | `ob_deploy.py ant export.database` (asks first) | check the XML landed in the owning module |
 
 All builds go through `ob_deploy.py ant …`, which uses this instance's JDK and Tomcat from `config.json` (not whatever
-`JAVA_HOME` / `CATALINA_*` the shell has), keeps the full log in `.claude/openbravo/run/` (newest 10) and prints only
+`JAVA_HOME` / `CATALINA_*` the shell has), keeps the full log in `.openbravo-kit/run/` (newest 10) and prints only
 the summary. Tomcat runs with a JPDA debug port (default 8000) for any IDE.
 
 ## Safety in detail
 
-**Edits (Edit/Write tools) are blocked** on: Openbravo's own folders (`src*`, `web`, `WebContent`, `lib`, …), vendor
+**Edits (the agent's edit tools) are blocked** on: Openbravo's own folders (`src*`, `web`, `WebContent`, `lib`, …), vendor
 modules, repos whose role is not yet confirmed, and deployed copies of modules. The list is generated into
-`.claude/openbravo/guard.json` on every scan. `OB_ALLOW_CORE_EDIT=1 claude` lifts the edit block for one session;
+`.openbravo-kit/guard.json` on every scan. `OB_ALLOW_CORE_EDIT=1 claude` (or `codex`, `agy`) lifts the edit block for one session;
 shell writes and destructive commands still ask.
 
-**Shell commands that ask first** (everything else runs):
+**Shell commands that stop for you** (everything else runs; Claude and Antigravity ask, Codex differs, see below):
 - deleting: `rm -r` / `rm -f`, `find -delete`;
 - losing git work: `reset --hard`, `clean -f`, `checkout -- .`, `restore`, `branch -D`, `stash drop/clear`, `rebase`,
   `commit --amend`, force push;
 - database: `dropdb`, `pg_restore --clean`, `psql` with DROP / TRUNCATE / ALTER or DELETE / UPDATE without WHERE;
 - Openbravo: `ant update.database`, `create.database`, `export.database`, `install.source`, `apply.modules`,
   `smartbuild -Dlocal=no`;
-- shell writes (`sed -i`, `cp`, `mv`, `>`, `tee`, `patch`, `git apply`) into core, vendor or deployed paths.
+- shell writes (`sed -i`, `cp`, `mv`, `>`, `tee`, `patch`, `git apply`) into core, vendor or deployed paths;
+- piped or interactive `psql`, interactive `bash`/`sh`/`python3`, and `apply_patch` run from a shell (on every agent);
+- a pre-approved command (kit scripts, `ant smartbuild`, `compile.*`) with anything extra: `ant -f` / `-buildfile` /
+  `-lib` / `-propertyfile`, chaining (`&&`, `;`, `|`), redirects, `` ` `` or `$( )`. Only the plain command runs
+  without asking.
 
-If your permission mode does not show these prompts (some auto/bypass modes), set `"bash_guard_mode": "deny"` in
-`.claude/openbravo/config.json`: those commands are then refused and Claude asks you to run them yourself with `! <command>`.
+If your permission mode does not show these prompts (some Claude auto/bypass modes), set `"bash_guard_mode": "deny"` in
+`.openbravo-kit/config.json`: those commands are then refused and the agent asks you to run them yourself (in Claude, with `! <command>`).
+
+**The guard protects itself.** Edits and shell writes are also blocked on `.openbravo-kit/bin/`, `guard.json`,
+`config.json`, the kit's change-detection state and install record in `.openbravo-kit/run/`, each agent's hook files and
+the rules files, and a fixed floor (`src-core/`, `src/`, `src-db/`, `src-wad/`, `src-trl/`, `modules_core/`,
+`lib/`, `build.xml`) is always guarded whatever `guard.json` says.
 
 **Repo roles.** Each repo linked into `modules/` is *custom* (yours, editable) or *vendor* (read-only). The scanner
-suggests a role; you confirm it in `/ob-map`. Until confirmed, a repo is read-only.
+suggests a role; you confirm it in `/ob-map`. Until confirmed, a repo is read-only. Confirming a role the scanner did not
+suggest (vendor to custom), or adding or moving a root, needs you at a real terminal: the scanner stops and prints the exact
+line for you to run yourself.
 
 **Secrets.** The DB password stays in `Openbravo.properties`; the kit reads it when it needs the database and never
 writes it to `config.json` or notes. The `/ob-start` interview never records passwords, tokens or keys.
@@ -162,8 +236,8 @@ writes it to `config.json` or notes. The `/ob-start` interview never records pas
 | Plain `ant` deploys to the wrong Tomcat | shell `CATALINA_HOME` / `CATALINA_BASE` point elsewhere → always build with `ob_deploy.py ant …` |
 | Tomcat won't start: "Cannot load this JVM TI agent twice" | your `CATALINA_OPTS` already has `-agentlib:jdwp` → remove it there, or set `JPDA_ADDRESS` to the port you want |
 | JS change not visible | module not In Development (restart Tomcat), POS cache (clear site data), or Eclipse serves another webapp copy (see the Eclipse guide) |
-| "Blocked: core/vendor path" when Claude edits | working as intended: the change belongs in a custom module; if the repo is really yours, confirm its role in `/ob-map` |
-| Claude doesn't know a module or hook | indexes are stale → `/ob-map` |
+| "Blocked: core/vendor path" when the agent edits | working as intended: the change belongs in a custom module; if the repo is really yours, confirm its role in `/ob-map` |
+| The agent doesn't know a module or hook | indexes are stale → `/ob-map` |
 
 ## Limits and what it does not do (yet)
 
@@ -177,38 +251,39 @@ writes it to `config.json` or notes. The `/ob-start` interview never records pas
 - **No commits, pushes or remote deploys**: work stays in your working tree; test/production delivery is your team's process.
 - **Tested** on a real 18Q3 instance (Enyo POS) only. Newer releases with the React / state-API POS are untested: check
   the first `/ob-map` summary and `extension-points.md` there.
-- **Claude Code only** for skills and hooks. The scripts in `.claude/openbravo/bin/` and the markdown files work from any
-  shell or tool, but other agents would not get the safety hooks.
+- **Other agents** than Claude Code, Codex and Antigravity get no skills or safety hooks. The scripts in
+  `.openbravo-kit/bin/` and the markdown files still work from any shell.
 - `handoff-openbravo-claude-starter.md` and `docs/superpowers/` are notes for developing the kit, not needed to use it.
 
 ## Uninstall
 
-Close Claude, then in the instance remove `.claude/openbravo/`, `.claude/skills/ob-*`, `.claude/agents/ob-*.md`, the
+Easiest: `install.py /path/to/instance --agent <the ones to keep> --yes` removes the others (see Supported agents). By hand,
+close the agent, then in the instance remove `.openbravo-kit/`, the agent folders in the table above (Supported agents), the
 kit's hooks and permissions in `.claude/settings.local.json` (or the whole file if the kit created it), the
-`@.claude/openbravo/rules.md` line in `CLAUDE.local.md`, and the kit's lines in `.git/info/exclude`. Keep `docs/ob/` if
+`@.openbravo-kit/rules.md` and `@.openbravo-kit/agent-notes/claude.md` lines in `CLAUDE.local.md` (Claude), and the kit's lines in `.git/info/exclude`. Keep `docs/ob/` if
 you want your notes. Nothing in the team's repos is touched.
 
 ## Two ways to run Tomcat (`server_mode`)
 
 | | `standalone` (default) | `eclipse` |
 |---|---|---|
-| Who runs Tomcat | Claude: `ob_deploy.py tomcat start/stop/restart` | Eclipse's server; Claude never starts or stops it |
+| Who runs Tomcat | the agent: `ob_deploy.py tomcat start/stop/restart` | Eclipse's server; the agent never starts or stops it |
 | Webapp served | `<tomcat>/webapps/<context>` (one copy, what ant deploys) | Eclipse's `wtpwebapps/<context>` copy |
 | After a Java/DB change | `/ob-deploy` builds and restarts | `/ob-deploy` builds; you press F5 and restart the server in Eclipse |
 | Debugging | attach any IDE to port 8000 (Eclipse: Remote Java Application; hot-swap works) | Eclipse Debug |
 
 Chosen at install (`--server-mode`, or a prompt), shown by `ob_deploy.py status` and the doctor, switched with
-`ob_deploy.py mode standalone|eclipse` (asks in a terminal when no mode is given). Switching to eclipse stops Claude's
+`ob_deploy.py mode standalone|eclipse` (asks in a terminal when no mode is given). Switching to eclipse stops the agent's
 Tomcat; switching to standalone waits until Eclipse's server is stopped. Eclipse as an editor works in both modes.
 
 ## Using Eclipse (optional)
 
-Not required: Claude builds with ant and runs Tomcat itself, with a JPDA debug port any IDE can attach to. If you want
+Not required: the agent builds with ant and runs Tomcat itself, with a JPDA debug port any IDE can attach to. If you want
 Eclipse, run `/ob-eclipse`. You import four projects: `openbravo` (instance root), `OpenbravoCore` (`src-core`),
 `OpenbravoWAD` (`src-wad`) and `OpenbravoTrl` (`src-trl`). Everything comes from the instance's own files
 (`.classpath.template`, the component template, `.settings`), so it fits any release; `ob_eclipse.py check` verifies it. `src-test` (OpenbravoTest) is not needed.
-The full guide is installed with the kit as `.claude/openbravo/eclipse-guide.md`
-(source: `template/.claude/openbravo/eclipse-guide.md`). It covers which Eclipse version fits your Openbravo release
+The full guide is installed with the kit as `.openbravo-kit/eclipse-guide.md`
+(source: `template/kit/eclipse-guide.md`). It covers which Eclipse version fits your Openbravo release
 (chosen by the project's compliance level; 1.7 or older needs Eclipse 2024-06 or older), setup in order, the two webapp copies, the daily loop and troubleshooting.
 
 ## Commands
@@ -222,22 +297,22 @@ The full guide is installed with the kit as `.claude/openbravo/eclipse-guide.md`
 | `/ob-setup` | doctor, link modules from repos (or run the team's link script), export/restore link lists, properties, DB steps |
 | `/ob-eclipse` | optional: regenerate `.classpath` / WTP component from Openbravo's templates, verify Eclipse's webapp, UI steps |
 
-Agents: `ob-tracer` (read-only: where does this moment happen, which hook fires there), `ob-reviewer` (checks a finished change).
+Helper agents: `ob-tracer` (read-only: where does this moment happen, which hook fires there), `ob-reviewer` (checks a finished change).
 
 ## What it adds
 
 | Path | Purpose |
 |---|---|
-| `.claude/openbravo/rules.md`, `extension-guide.md` | boundaries, never-without-asking list, example rule, extension ladder |
-| `.claude/openbravo/eclipse-guide.md` | optional Eclipse setup: version choice, steps, daily loop, troubleshooting |
-| `.claude/openbravo/module-map.md` | generated: repos and roles, modules, upgrade risks, shortcuts per custom module, patch files |
-| `.claude/openbravo/java-index.md`, `ui-index.md`, `ui-kinds.md`, `extension-points.md` | generated knowledge indexes (grep them; `ui-kinds.md` is the full kind lookup table) |
-| `.claude/openbravo/module-roles.md` | business role per module (yours; never overwritten) |
-| `.claude/openbravo/config.json`, `guard.json` | instance facts (repos, Tomcat, JDK, In Development modules) and read-only paths |
-| `.claude/openbravo/bin/` | `ob_scan`, `ob_deploy`, `ob_setup`, `ob_eclipse`; hooks `guard_core` (blocks core edits), `guard_bash` (asks before destructive commands), `ob_sync` (syncs web files), `ob_status` (session-start reminder of open `/ob-start` steps) |
+| `.openbravo-kit/rules.md`, `extension-guide.md` | boundaries, never-without-asking list, example rule, extension ladder |
+| `.openbravo-kit/eclipse-guide.md` | optional Eclipse setup: version choice, steps, daily loop, troubleshooting |
+| `.openbravo-kit/module-map.md` | generated: repos and roles, modules, upgrade risks, shortcuts per custom module, patch files |
+| `.openbravo-kit/java-index.md`, `ui-index.md`, `ui-kinds.md`, `extension-points.md` | generated knowledge indexes (grep them; `ui-kinds.md` is the full kind lookup table) |
+| `.openbravo-kit/module-roles.md` | business role per module (yours; never overwritten) |
+| `.openbravo-kit/config.json`, `guard.json` | instance facts (repos, Tomcat, JDK, In Development modules) and read-only paths |
+| `.openbravo-kit/bin/` | `ob_scan`, `ob_deploy`, `ob_setup`, `ob_eclipse`; `ob_hook.py` is the one hook entry point of every agent: it blocks core edits, stops destructive commands, syncs web files and gives the session-start reminder of open `/ob-start` steps |
 | `docs/ob/architecture.md`, `docs/ob/changes/` | local notes; the scanner rewrites only the generated block |
 
-`OB_ALLOW_CORE_EDIT=1 claude` unblocks Edit/Write on core for one session; shell writes and destructive commands still ask.
+`OB_ALLOW_CORE_EDIT=1` before starting the agent unblocks edits on core for one session; shell writes and destructive commands still stop.
 
 ## Test
 
