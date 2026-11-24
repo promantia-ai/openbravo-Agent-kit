@@ -1,8 +1,8 @@
 # Using Eclipse with this Openbravo instance (optional)
 
-You do not need Eclipse: Claude builds with ant and runs Tomcat itself (`/ob-deploy`), with a debug port (JPDA, default
+You do not need Eclipse: the agent builds with ant and runs Tomcat itself (the ob-deploy skill: `/ob-deploy`, in Codex `$ob-deploy`), with a debug port (JPDA, default
 8000) that any IDE can attach to. Use Eclipse if you want its Java navigation, refactoring and an Eclipse-run server with
-hot-swap in Debug. `/ob-eclipse` prepares the project files and walks you through the clicks; Claude never touches
+hot-swap in Debug. `/ob-eclipse` prepares the project files and walks you through the clicks; the agent never touches
 Eclipse's workspace `.metadata`.
 
 ## Choose the Eclipse version
@@ -59,9 +59,9 @@ Run `/ob-eclipse`, or the same steps by hand:
    45 s default is too short for Openbravo) and its VM arguments. An Eclipse-run Tomcat ignores `CATALINA_OPTS` /
    `JAVA_OPTS` (e.g. from `.bashrc`) and `bin/setenv.sh`; `steps` prints those options ready to paste, without debug
    agents (Eclipse's Debug adds one) and without PermGen sizes the JDK no longer accepts.
-5. **Start it**: stop any Tomcat Claude started (`ob_deploy.py tomcat stop`), start the server in Debug, then
+5. **Start it**: stop any Tomcat the agent started (`ob_deploy.py tomcat stop`), start the server in Debug, then
    `ob_eclipse.py verify` (finds Eclipse's served copy, `wtpwebapps/<context>`; `verify --apply` fills it from the ant
-   build if it is missing) and rescan with `python3 .openbravo-kit/bin/ob_scan.py`. From then on Claude knows Eclipse
+   build if it is missing) and rescan with `python3 .openbravo-kit/bin/ob_scan.py`. From then on the agent knows Eclipse
    owns Tomcat and never starts or stops it.
 
 ## Two copies of the webapp

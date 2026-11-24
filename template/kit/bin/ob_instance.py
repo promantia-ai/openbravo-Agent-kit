@@ -155,9 +155,9 @@ def tomcat_processes(proc="/proc"):
 
 
 SERVER_MODES = {
-    "standalone": "Claude runs Tomcat itself (ant build -> <tomcat>/webapps, start/stop/restart, debug port 8000 for any "
+    "standalone": "the agent runs Tomcat itself (ant build -> <tomcat>/webapps, start/stop/restart, debug port 8000 for any "
                   "IDE). No Eclipse needed; Eclipse can still edit and attach as a remote debugger.",
-    "eclipse": "Eclipse's server runs Tomcat (it publishes to its own wtpwebapps copy). Claude builds with ant but never "
+    "eclipse": "Eclipse's server runs Tomcat (it publishes to its own wtpwebapps copy). the agent builds with ant but never "
                "starts or stops Tomcat; it tells you when to restart the server in Eclipse.",
 }
 
@@ -183,7 +183,7 @@ def ask_server_mode(default="standalone", stream_in=None, stream_out=None):
 
 def runtime(cfg, settings, cli=None, procs=None):
     """Tomcat/Java locations (CLI > existing config > env) and the live webapp. cfg["server_mode"] decides who owns
-    Tomcat: "standalone" (Claude, <base>/webapps) or "eclipse" (Eclipse's server, its wtpwebapps copy). Without a mode
+    Tomcat: "standalone" (the agent, <base>/webapps) or "eclipse" (Eclipse's server, its wtpwebapps copy). Without a mode
     (configs from before it existed) a running Eclipse server means eclipse, as the kit used to infer."""
     cli = cli or {}
     old = cfg.get("tomcat", {})

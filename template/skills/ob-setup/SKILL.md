@@ -11,7 +11,8 @@ show what a step will do, run it only after the user agrees, then re-check.
 1. **Doctor**: `ob_setup.py check`. Go through "Problems" in the order printed and offer the fix for each:
    - Wrong or missing JDK: show the "JDKs found" list and the build-log diagnosis; ask which JDK to use, then
      `python3 .openbravo-kit/bin/ob_scan.py --java-home <dir>`. If no JDK fits, tell the user what to install; don't install it yourself.
-   - Tomcat: `ob_scan.py --catalina-home <dir>` (and `--catalina-base` if separate).
+   - Tomcat: `ob_scan.py --catalina-home <dir>` (and `--catalina-base` if separate). Changing the Tomcat home or base needs the developer
+     at a real terminal: if the scanner refuses, show the printed line and let the developer run it in their own terminal.
    - Shell `JAVA_HOME` / `CATALINA_*` pointing elsewhere: harmless when builds go through `ob_deploy.py ant`; mention it once.
    - `source.path` wrong: `ob_setup.py properties --set source.path=<instance root>` (dry run), then add `--apply`.
    - Build log "code uses a class that is not there": compare the "Custom repos" branch lines. A repo on an old branch
@@ -24,14 +25,14 @@ show what a step will do, run it only after the user agrees, then re-check.
      `create` (new link), `ok`, `duplicate` (ask which copy), `conflict` (current link points elsewhere: a printed
      `rm` + `ln -s` command, run only if the user picks it; the safety hook asks), `blocked` (real folder in the way: leave it),
      `missing` (in the list but in no repo).
-   - Then `link ... --apply`, rescan (`ob_scan.py`), and confirm new repo roles via /ob-map.
+   - Then `link ... --apply`, rescan (`ob_scan.py`), and confirm new repo roles with the ob-map skill (`/ob-map`, in Codex `$ob-map`).
    - `ob_setup.py export` saves the current links to `.openbravo-kit/module-links.txt`; `link --list <file> --apply`
      recreates them on another machine or instance.
 3. **Config, database and first build**: `ob_setup.py commands [--dump <file>]` prints the steps in order. Without
    `config/Openbravo.properties` it prints only the setup part (non-interactive `ant setup` when the release supports
    it, else `ob_setup.py templates --apply`, then the properties line); after those, run `commands` again for the
    database part (role, `pgpass`, createdb, restore, build, start). Ask the user for DB name, user, host and port.
-   Lines starting with `!` are the user's: show them and wait (they hold a password or need sudo); never run them or
+   Lines marked `[you]` are the user's: show them and wait; the user runs them in their own terminal (they hold a password or need sudo); never run them or
    put a password in a Bash command. Run the other lines one by one through Bash; the hook asks before each
    DB-changing step. Stop at the first failure and use the doctor again. If `pg_restore` fails on extensions or
    ownership, show the error: restoring as the postgres superuser is the user's call.

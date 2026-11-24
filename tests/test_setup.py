@@ -176,7 +176,7 @@ class SetupTest(unittest.TestCase):
         rc, out = quiet(ob_setup.cmd_commands, self.cfg, Namespace(dump="/tmp/x.backup"))
         self.assertIn("createdb -w -h localhost -p 5432 -U u db", out)  # -w: never hang on a password prompt
         self.assertIn("pg_restore -w", out)
-        self.assertIn("! sudo -u postgres createuser --login --createdb --createrole --pwprompt u", out)
+        self.assertIn("[you] sudo -u postgres createuser --login --createdb --createrole --pwprompt u", out)
         self.assertIn("pgpass --apply", out)
         self.assertNotIn("ant setup", out)  # properties exist already
         # never deployed here: a clean first build instead of trusting old build/ output
@@ -195,7 +195,7 @@ class SetupTest(unittest.TestCase):
         (self.ob / "build.xml").write_text('<project><configurationApp nonInteractive="${nonInteractive}"/></project>')
         rc, out = quiet(ob_setup.cmd_commands, self.cfg, Namespace(dump="/tmp/x.backup"))
         self.assertIn("ant setup -DnonInteractive=true -DacceptLicense=true", out)
-        self.assertIn("! python3 .openbravo-kit/bin/ob_setup.py properties --set bbdd.url=", out)
+        self.assertIn("[you] python3 .openbravo-kit/bin/ob_setup.py properties --set bbdd.url=", out)
         self.assertIn("run `ob_setup.py commands` again", out)
         self.assertNotIn("createdb", out)
         (self.ob / "build.xml").write_text("<project/>")  # release with an interactive-only setup

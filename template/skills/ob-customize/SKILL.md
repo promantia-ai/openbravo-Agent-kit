@@ -5,7 +5,7 @@ description: Turn an Openbravo requirement or bug into a change that lives in a 
 
 # Customize Openbravo without altering core
 
-Read `.openbravo-kit/extension-guide.md` first. If `.openbravo-kit/module-map.md` is missing, run `/ob-map`.
+Read `.openbravo-kit/extension-guide.md` first. If `.openbravo-kit/module-map.md` is missing, run the ob-map skill (`/ob-map`, in Codex `$ob-map`).
 Use "Project context" in `docs/ob/architecture.md` (branch and ticket conventions, test setup, terms); if it is
 empty, suggest `/ob-start` once and go on.
 Work notes live in `docs/ob/changes/<ticket>-<slug>/` (local to this developer, never committed). Ticket id is optional;
@@ -17,7 +17,7 @@ data, business rule, backoffice UI, POS UI/behaviour, process/integration, print
 If the trigger moment or expected result is unclear, ask one question before going on.
 
 ## 2. Find where it happens today
-- Use the `ob-tracer` agent (read-only) to find the core/vendor code that runs at that moment and the hook, kind or
+- Use the `ob-tracer` helper agent if available (read-only), otherwise follow `.openbravo-kit/agents/ob-tracer.md` yourself, to find the core/vendor code that runs at that moment and the hook, kind or
   extension point that fires there. Give it the moment from step 1. Reading core is fine; editing it is not.
 - Check `module-roles.md` / `module-map.md` for a custom module that already does something similar. Extending it beats a new module.
 
@@ -45,7 +45,7 @@ how to test the scenario · upgrade risk. Show a short summary and the path. Don
 ## 6. Render, review, record
 - Web files are synced into the running app as you edit (the hook says reload or restart). When the change is complete,
   run `/ob-deploy`, then exercise the scenario in the backoffice or POS (or tell the user exactly what to click).
-- Run the `ob-reviewer` agent on the change; fix what it finds or explain why not.
+- Run the `ob-reviewer` helper agent on the change (or follow `.openbravo-kit/agents/ob-reviewer.md` yourself); fix what it finds or explain why not.
 - Write `docs/ob/changes/<ticket>-<slug>/implementation.md`: files changed per repo, AD exported, commands run and their
   result, test result, review findings, follow-ups. If a module's role changed, update its line in `module-roles.md`.
 - Report the same briefly, including anything you couldn't test.

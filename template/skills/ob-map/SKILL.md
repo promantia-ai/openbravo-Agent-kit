@@ -9,6 +9,8 @@ description: Scan this Openbravo installation and explain it - which repos and m
    `python3 .openbravo-kit/bin/ob_scan.py`
    If it reports nothing to scan, ask for the Openbravo instance root (folder with `src-core/` and `build.xml`) and rerun with
    `--openbravo <path>` (add `--custom-prefix <javapackage prefix>` for custom modules that are real folders in `modules/`).
+   Changing the Openbravo root, custom roots or custom prefixes needs the developer at a real terminal: the scanner refuses and prints
+   the command. Show that line and let the developer run it in their own terminal, then rescan.
 2. **Confirm repo roles** if the scanner says some are unconfirmed. Read the "Repos linked into modules/" table in
    `.openbravo-kit/module-map.md` and ask the user once, listing each unconfirmed repo with its suggested role
    (custom = ours, editable; vendor = not ours, read-only). Until confirmed, a repo is read-only.

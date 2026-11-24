@@ -3,14 +3,14 @@ name: ob-eclipse
 description: Optional Eclipse setup for an Openbravo instance - pick a compatible Eclipse version, check the Eclipse project files against modules/, regenerate .classpath and the WTP component file from Openbravo's templates, give the clicks to import projects and define the Tomcat server, verify the Eclipse-served webapp, and troubleshoot. Use when the user works in Eclipse, Eclipse shows build-path errors after modules changed, or asks to set up Eclipse.
 ---
 
-# Eclipse helper (optional; Claude runs Tomcat fine without it)
+# Eclipse helper (optional; the agent runs Tomcat fine without it)
 
 Commands: `python3 .openbravo-kit/bin/ob_eclipse.py <cmd>` from the instance root. The developer's guide is
-`.openbravo-kit/eclipse-guide.md`: read it first, follow its order, and point the user to it. Claude never writes
+`.openbravo-kit/eclipse-guide.md`: read it first, follow its order, and point the user to it. the agent never writes
 Eclipse `.metadata`.
 
 0. **Why and which version.** If the user has not chosen Eclipse yet, say in two lines what it adds (navigation,
-   refactoring, hot-swap in Debug) and that `/ob-deploy` plus the JPDA port works without it. Run `check` and read the
+   refactoring, hot-swap in Debug) and that the ob-deploy skill (`/ob-deploy`, in Codex `$ob-deploy`) plus the JPDA port works without it. Run `check` and read the
    project's compliance level and the Eclipse version line it prints (the level, not the JDK, decides). Ask which Eclipse
    they have if it matters. Never tell the user to raise the compliance to the JDK level; the shipped value is the target.
 1. **Build first** if `check` reports generated sources missing: `/ob-deploy` (`ob_deploy.py ant smartbuild`).
@@ -27,7 +27,7 @@ Eclipse `.metadata`.
    runtime, server with 240 s timeouts, VM arguments taken from the team's CATALINA_OPTS / JAVA_OPTS / setenv.sh).
    After any ant build the user presses F5 on `openbravo`; after linking modules: build, `generate --apply`, F5.
    Walk through them one at a time if the user wants; wait for "done" before the next.
-5. Ask which way they want to run: Eclipse's server (`ob_deploy.py mode eclipse`, which also stops a Tomcat Claude
+5. Ask which way they want to run: Eclipse's server (`ob_deploy.py mode eclipse`, which also stops a Tomcat the agent
    started), or keep `mode standalone` and attach Eclipse to port 8000 as a Remote Java Application (no Eclipse server,
    one webapp copy). For the Eclipse server: after the user starts it, `verify` (and `verify --apply` to seed a missing
    `wtpwebapps/<context>` from the ant-built webapp). From then on /ob-deploy never starts or stops Tomcat; it tells

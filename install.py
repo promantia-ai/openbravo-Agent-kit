@@ -250,11 +250,12 @@ def main():
     kit = ws / ".openbravo-kit"
     if migrate_v2(ws):
         print("Migrated the v2 install: .claude/openbravo -> .openbravo-kit.")
-    for src in KIT_SRC.rglob("*"):
-        if src.is_file() and "__pycache__" not in src.parts:
-            out = kit / src.relative_to(KIT_SRC)
-            out.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, out)
+    for base, dest in ((KIT_SRC, kit), (ROOT_SRC / "agents", kit / "agents")):  # agents/: helper prompts any agent can follow itself
+        for src in base.rglob("*"):
+            if src.is_file() and "__pycache__" not in src.parts:
+                out = dest / src.relative_to(base)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, out)
     roles = kit / "module-roles.md"
     if not roles.exists():
         roles.write_text("# Custom module roles\n\nFilled in by /ob-map. Edit freely; the scanner never overwrites this file.\n")

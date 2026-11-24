@@ -322,7 +322,7 @@ def render_repos(cfg, entries):
     out = []
     if repos:
         out += ["## Repos linked into modules/", "",
-                "Role decides what Claude may edit. Unconfirmed repos are read-only until confirmed with /ob-map.", "",
+                "Role decides what the agent may edit. Unconfirmed repos are read-only until confirmed with /ob-map.", "",
                 "| Repo | Role | Confirmed | Suggested | Modules |", "|---|---|---|---|---|"]
         for path, r in sorted(repos.items()):
             mods = r.get("modules", [])
@@ -531,7 +531,7 @@ def render_points(mods):
 
 def widening(guard_file, guard, old_cfg, cfg, ws, entries):
     """What this scan would open up compared with config.json as stored: paths the stored settings guard and the new
-    ones do not, new Codex writable roots, a new Openbravo root or custom root, and new Claude extra folders. Repos confirmed as custom in line with the scanner's suggestion are
+    ones do not, new Codex writable roots, a new Openbravo root or custom root, and new extra folders for the agent. Repos confirmed as custom in line with the scanner's suggestion are
     expected (ob_instance.widens already stopped the others). A first scan (no guard.json yet) opens nothing."""
     if not guard_file.is_file():
         return []

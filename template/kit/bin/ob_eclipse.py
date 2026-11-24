@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Optional Eclipse helper. Claude never writes Eclipse workspace metadata (.metadata); it generates the two project
+"""Optional Eclipse helper. the agent never writes Eclipse workspace metadata (.metadata); it generates the two project
 files Openbravo ships templates for, and prints the UI steps.
 
   ob_eclipse.py check                       generated sources, .classpath / component vs modules/, runtime and JDK levels
@@ -395,7 +395,7 @@ def cmd_verify(cfg, a):
                                                    else "; build first (ob_deploy.py ant smartbuild), then publish"))
     if cfg.get("server_mode") != "eclipse":
         print(f"server_mode is {cfg.get('server_mode') or 'not set'}: if Eclipse's server is the one you run, switch with "
-              "`python3 .openbravo-kit/bin/ob_deploy.py mode eclipse` (Claude then never starts/stops Tomcat).")
+              "`python3 .openbravo-kit/bin/ob_deploy.py mode eclipse` (the agent then never starts/stops Tomcat).")
     return rc
 
 
@@ -439,7 +439,7 @@ def vm_args_step(cfg):
     return out
 
 
-STEPS = """Eclipse setup (Claude cannot click these; do them once). Full guide: .openbravo-kit/eclipse-guide.md
+STEPS = """Eclipse setup (the agent cannot click these; do them once). Full guide: .openbravo-kit/eclipse-guide.md
  0. Before you start: {version}
     Build once first (`python3 .openbravo-kit/bin/ob_deploy.py ant smartbuild`): the generated source folders
     (src-gen, srcAD, build/javasqlc) must exist, or Eclipse shows hundreds of errors. Then `ob_eclipse.py generate --apply`
@@ -454,10 +454,10 @@ STEPS = """Eclipse setup (Claude cannot click these; do them once). Full guide: 
  4. Servers view > New > Tomcat v{tmaj} > add the openbravo project. Open the server: Timeouts start/stop = 240 s.
     Keep Eclipse publishing on: ant deploys to $CATALINA_BASE/webapps, Eclipse serves its own copy in wtpwebapps.
     {vmargs}
- 5. Stop any Tomcat Claude started (`ob_deploy.py tomcat stop`) so the ports are free. Start the server in Debug.
+ 5. Stop any Tomcat the agent started (`ob_deploy.py tomcat stop`) so the ports are free. Start the server in Debug.
     Then `python3 .openbravo-kit/bin/ob_eclipse.py verify` and `ob_deploy.py mode eclipse`
-    so Claude knows Eclipse owns Tomcat (it will then never start/stop it).
-    Prefer no Eclipse server? Keep `mode standalone` (Claude runs Tomcat) and attach Eclipse as a debugger instead:
+    so the agent knows Eclipse owns Tomcat (it will then never start/stop it).
+    Prefer no Eclipse server? Keep `mode standalone` (the agent runs Tomcat) and attach Eclipse as a debugger instead:
     Run > Debug Configurations > Remote Java Application > localhost, port {jpda} (hot-swap of method bodies works too).
 JS changes: ob_sync copies them into the live webapp; Java method-body changes hot-swap in Debug; anything else: restart in Eclipse.
 After any ant build (/ob-deploy): F5 on the openbravo project so Eclipse sees the regenerated sources, then restart.

@@ -122,5 +122,38 @@ class PackTest(unittest.TestCase):
         self.assertIn("### Branches and tickets", (self.custom / "docs/ob/architecture.md").read_text())
 
 
+class TextNeutral(unittest.TestCase):
+    """Skills, helper agents and kit docs are installed for every agent: no Claude-only wording outside the allow-list."""
+    BAD = ("Claude", "CLAUDE_PROJECT_DIR", "`!", ".claude/")
+    # file -> reason it may name Claude (agent-specific code, not shared text)
+    ALLOW = {"agent-notes/claude.md": "the Claude notes",
+             "bin/ob_agents.py": "install code for the Claude agent",
+             "bin/ob_hook.py": "Claude adapter: env var and the `! <command>` deny reason",
+             "bin/guard_core.py": "protects Claude's own settings files",
+             "bin/ob_status.py": "reads CLAUDE_PROJECT_DIR as a fallback"}
+
+    def test_text_is_agent_neutral(self):
+        import tokenize
+        t = ROOT / "template"
+        bad = []
+        for f in sorted(t.rglob("*")):
+            rel = f.relative_to(t / "kit").as_posix() if f.is_relative_to(t / "kit") else f.relative_to(t).as_posix()
+            if rel in self.ALLOW or f.suffix not in (".md", ".py"):
+                continue
+            if f.suffix == ".md":
+                texts = [f.read_text()]
+            else:
+                with open(f, "rb") as fh:
+                    texts = [tok.string for tok in tokenize.tokenize(fh.readline) if tok.type == tokenize.STRING]
+            bad += [f"{rel}: {w}" for w in self.BAD if any(w in x for x in texts)]
+        self.assertEqual(bad, [])
+
+    def test_skills_have_frontmatter(self):
+        for f in (ROOT / "template/skills").glob("ob-*/SKILL.md"):
+            head = f.read_text().split("---")[1]
+            self.assertRegex(head, r"(?m)^name: ob-")
+            self.assertRegex(head, r"(?m)^description: \S")
+
+
 if __name__ == "__main__":
     unittest.main()

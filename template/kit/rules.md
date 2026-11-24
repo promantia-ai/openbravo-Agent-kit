@@ -6,21 +6,22 @@ requirements are met by adding or changing *custom modules* that plug into Openb
 ## Know the installation before changing it
 - `.openbravo-kit/module-map.md`: every module, whether it is core, vendor or custom, what it contributes, and upgrade risks.
 - `.openbravo-kit/extension-points.md`: the Java hooks, POS hooks, extended tables and template changes that exist **in this version**.
-- `.openbravo-kit/module-roles.md`: business role of each custom module (maintained by /ob-map, edited by people).
+- `.openbravo-kit/module-roles.md`: business role of each custom module (maintained by the ob-map skill, edited by people).
 - `.openbravo-kit/java-index.md`: every core/vendor Java type that gets extended, with a core/vendor example and a clean custom example.
 - `.openbravo-kit/ui-index.md`: Enyo/Backbone/SmartClient kinds, popups, menu/toolbar arrays and JS hooks, with examples.
   `ui-kinds.md`: every core/vendor kind with its parent and file (lookup only).
 - `.openbravo-kit/extension-guide.md`: which extension mechanism to use for which kind of requirement.
 Consult the relevant one before planning. `java-index.md`, `ui-index.md`, `ui-kinds.md` and `extension-points.md` are large
 generated tables: `grep -n` them for the class, kind or hook name and read only the matching rows, never the whole file.
-If they are missing or stale, run `/ob-map`.
+If they are missing or stale, run the ob-map skill.
 - `docs/ob/architecture.md`: how this instance is wired (generated block) plus the developer's own notes.
 - `docs/ob/changes/<ticket>-<slug>/plan.md` and `implementation.md`: per-change plan and record; read them when resuming work.
-These docs are local to this developer (git-excluded). Never commit them or `.claude/` files.
+These docs are local to this developer (git-excluded). Never commit them or the agent's own config folders.
 
 ## Workflow
-`/ob-start` for a first session or an unfinished setup. `/ob-customize` for any change (uses the `ob-tracer` agent to find the moment, writes plan.md, ends with `/ob-deploy` and the
-`ob-reviewer` agent). `/ob-deploy` to render a change. `/ob-setup` for environment problems. `/ob-eclipse` only if the user uses Eclipse.
+Skills (`/ob-start`; in Codex `$ob-start`): ob-start for a first session or an unfinished setup. ob-customize for any change (uses the `ob-tracer` helper agent to find the moment, writes plan.md, ends with ob-deploy and the
+`ob-reviewer` helper agent). ob-deploy to render a change. ob-setup for environment problems. ob-eclipse only if the user uses Eclipse.
+No helper agents available? Follow `.openbravo-kit/agents/ob-tracer.md` / `ob-reviewer.md` yourself. Agent-specific notes: `.openbravo-kit/agent-notes/`.
 
 ## Boundaries
 - Edit only custom modules (paths in module-map.md "Custom modules"). Core, vendor modules and deployed copies are read-only; a hook blocks edits there.

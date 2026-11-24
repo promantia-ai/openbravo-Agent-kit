@@ -12,11 +12,11 @@
   ob_setup.py templates [--apply]           create missing config files from config/*.template (what `ant setup` does
                                             first; for releases whose ant setup is interactive only). Never overwrites
   ob_setup.py pgpass [--apply]              add bbdd.user/bbdd.password to ~/.pgpass ($PGPASSFILE) so createdb, pg_restore
-                                            and psql run without a password prompt (Claude's shell cannot answer one)
+                                            and psql run without a password prompt (the agent's shell cannot answer one)
   ob_setup.py commands [--dump FILE]        print the setup, DB create/restore and first-build commands, in order (never runs them)
 
 Anything that replaces or deletes (repointing a link, dropping a DB, update.database) is printed as a command for
-Claude to run through Bash, where the safety hook asks the user.
+the agent to run through Bash, where the safety hook asks the user.
 """
 import argparse
 import hashlib
@@ -168,7 +168,7 @@ def cmd_check(cfg, a):
     ob = cfg.get("openbravo_root")
     probs, ok = [], []
     if not ob or not ob_instance.is_ob_root(ob):
-        print("No Openbravo instance configured (need a folder with src-core/ and build.xml). Run install.py / ob_scan.py --openbravo <dir>.")
+        print("No Openbravo instance configured (need a folder with src-core/ and build.xml). Run install.py / ob_scan.py --openbravo <dir> (changing the Openbravo root needs the developer at a real terminal: show the line and let them run it).")
         return 2
     t = cfg.get("tomcat") or {}
     inst = ob_instance.instance_settings(ob)
@@ -199,7 +199,7 @@ def cmd_check(cfg, a):
     # Tomcat
     home, base = t.get("catalina_home"), t.get("catalina_base")
     if not home or not Path(home, "bin/catalina.sh").is_file():
-        probs.append(f"Tomcat: not found at {home}. Run: ob_scan.py --catalina-home <dir>")
+        probs.append(f"Tomcat: not found at {home}. Run: ob_scan.py --catalina-home <dir> (the developer runs it in their own terminal; show the line if the scanner refuses)")
     else:
         ok.append(f"Tomcat: {home} ({tomcat_version(home) or '?'}), base {base}, http port {ob_deploy.http_port(base)}")
         for var, val in (("CATALINA_HOME", os.environ.get("CATALINA_HOME")), ("CATALINA_BASE", os.environ.get("CATALINA_BASE"))):
@@ -216,7 +216,7 @@ def cmd_check(cfg, a):
             probs.append("server_mode is standalone but Eclipse's server is running this webapp: stop it in Eclipse, or "
                          "switch with `ob_deploy.py mode eclipse`")
         if mode == "eclipse" and rt.get("kit_tomcat_running"):
-            probs.append("server_mode is eclipse but the Tomcat Claude started is still running (port clash with Eclipse's "
+            probs.append("server_mode is eclipse but the Tomcat the agent started is still running (port clash with Eclipse's "
                          "server): `ob_deploy.py tomcat stop`")
         if mode == "eclipse" and not rt.get("live_webapp"):
             probs.append("server_mode is eclipse but Eclipse's webapp copy is unknown: start the server in Eclipse once, "
@@ -580,9 +580,9 @@ def cmd_commands(cfg, a):
         steps = [f"{me} ant setup -DnonInteractive=true -DacceptLicense=true   # creates the config files from their templates"
                  if noninteractive else
                  f"{setup} templates --apply   # this release's `ant setup` is interactive only; same file copies",
-                 f"! {setup} properties --set bbdd.url=jdbc:postgresql://<host>:<port> --set bbdd.sid=<db> "
+                 f"[you] {setup} properties --set bbdd.url=jdbc:postgresql://<host>:<port> --set bbdd.sid=<db> "
                  f"--set bbdd.user=<user> --set bbdd.password=<password> --set source.path={ob} --apply"
-                 "   # the USER runs this (`!` keeps the password out of the chat)"]
+                 "   # the USER runs this (keeps the password out of the chat)"]
         print_steps(steps)
         print("Then run `ob_setup.py commands` again: the database and build steps need these values.")
         return 0
@@ -591,7 +591,7 @@ def cmd_commands(cfg, a):
     conn = f"-w -h {host} -p {port} -U {user}"  # -w: fail instead of waiting for a password nobody can type
     steps = []
     if a.dump:
-        steps += [f"! sudo -u postgres createuser --login --createdb --createrole --pwprompt {user}"
+        steps += [f"[you] sudo -u postgres createuser --login --createdb --createrole --pwprompt {user}"
                   "   # the USER runs this, only if the role does not exist yet; type bbdd.password at the prompt",
                   f"{setup} pgpass --apply   # lets the next commands use bbdd.password without a prompt",
                   f"createdb {conn} {db}",
@@ -611,7 +611,7 @@ def cmd_commands(cfg, a):
 
 def print_steps(steps):
     print("Run these in order, one Bash call each (the safety hook asks for the DB-changing ones). "
-          "Lines starting with `!` are for the user to type in the prompt; Claude never runs them:")
+          "Lines marked [you] are for the user: show them and let the user run them in their own terminal; the agent never runs them:")
     for i, s in enumerate(steps, 1):
         print(f"  {i}. {s}")
 
@@ -640,7 +640,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     cfg = ob_deploy.load_cfg()
     if not cfg.get("openbravo_root"):
-        print("No openbravo_root in .openbravo-kit/config.json; run install.py or ob_scan.py --openbravo <dir> first.")
+        print("No openbravo_root in .openbravo-kit/config.json; run install.py or ob_scan.py --openbravo <dir> first (the developer runs it in their own terminal).")
         return 2
     return {"check": cmd_check, "link": cmd_link, "export": cmd_export, "properties": cmd_properties,
             "templates": cmd_templates, "pgpass": cmd_pgpass, "commands": cmd_commands}[a.cmd](cfg, a)

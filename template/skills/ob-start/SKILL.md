@@ -5,7 +5,7 @@ description: First-session onboarding after the Openbravo starter pack is instal
 
 # Start working on an Openbravo project
 
-Goal: by the end, Claude knows this installation (modules, roles, extension points), the instance builds and runs, and
+Goal: by the end, the agent knows this installation (modules, roles, extension points), the instance builds and runs, and
 `docs/ob/architecture.md` holds the project facts the code cannot tell (branches, environments, test data, terms).
 Everything stays local to this developer. Commands run from the instance root.
 
@@ -25,7 +25,7 @@ Missing config.json: the kit is not installed here. Print the install command fr
 (`python3 <kit>/install.py <instance root> --custom-prefix ... --catalina-home ... --java-home ...`) and stop.
 
 ## 1-3. Map the installation
-Follow the `/ob-map` skill (scan, confirm repo roles with the user, write module roles). Then show the user the business
+Follow the ob-map skill (`/ob-map`, in Codex `$ob-map`) (scan, confirm repo roles with the user, write module roles). Then show the user the business
 areas and every role marked "(inferred)" and ask them to correct those in one pass. Their answers replace the guesses.
 
 ## 4. Environment
@@ -35,7 +35,7 @@ Follow the `/ob-setup` skill, step 1 (doctor). One problem at a time, fix only w
   (set in the Module window of the backoffice). Note it now; it matters for the first change, not for setup.
 
 ## 5. First build and start
-Check `server_mode` (`ob_deploy.py mode`). If install could not ask, ask the user now: **standalone** (Claude runs Tomcat;
+Check `server_mode` (`ob_deploy.py mode`). If install could not ask, ask the user now: **standalone** (the agent runs Tomcat;
 no Eclipse needed, any IDE can attach to port 8000) or **eclipse** (Eclipse's server runs it). Set it with
 `ob_deploy.py mode <choice>`. For eclipse, do the build below, then follow `/ob-eclipse` and let Eclipse start the server.
 - No database yet: `/ob-setup` step 3 (`ob_setup.py commands`) and run its commands one by one.

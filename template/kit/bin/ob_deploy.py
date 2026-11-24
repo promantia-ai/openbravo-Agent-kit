@@ -8,7 +8,7 @@
   ob_deploy.py mark              record "deployed now"
   ob_deploy.py tomcat start|stop|restart|status|wait|logs     standalone Tomcat only (never an Eclipse-owned one)
   ob_deploy.py mode [standalone|eclipse]    show or switch who runs Tomcat (asks in a terminal when no mode is given):
-                                 standalone = Claude runs Tomcat; eclipse = Eclipse's server does, Claude never starts/stops it
+                                 standalone = the agent runs Tomcat; eclipse = Eclipse's server does, the agent never starts/stops it
 
 DB-changing ant targets are asked for by the Bash guard, which also inspects `ob_deploy.py ant ...`.
 """
@@ -67,7 +67,7 @@ def live_runtime(cfg):
 # ------------------------------------------------------------------ modules and classification
 def custom_modules(cfg, out=None):
     out = out or HERE
-    """(instance module dir, real dir, javapackage) for every module Claude may edit (= not in guard.json)."""
+    """(instance module dir, real dir, javapackage) for every module the agent may edit (= not in guard.json)."""
     ob = cfg.get("openbravo_root")
     if not ob:
         return []
@@ -165,7 +165,7 @@ def plan(cfg, changes, runtime):
 
 def _restart_step(owner, me):
     if owner == "eclipse":
-        return "Restart the server in Eclipse (Servers view). Claude does not stop an Eclipse-owned Tomcat."
+        return "Restart the server in Eclipse (Servers view). the agent does not stop an Eclipse-owned Tomcat."
     return f"`{me} tomcat restart`  (then it waits for the login page)"
 
 
@@ -327,10 +327,10 @@ def cmd_tomcat(cfg, a):
         print("No Tomcat configured. Rerun the scan with --catalina-home <dir> (and --java-home <jdk>).")
         return 2
     if rt.get("owner") == "eclipse" and a.action in ("start", "stop", "restart"):
-        if a.action == "stop" and rt.get("kit_tomcat_running"):  # Claude's own leftover Tomcat, never Eclipse's
+        if a.action == "stop" and rt.get("kit_tomcat_running"):  # the agent's own leftover Tomcat, never Eclipse's
             return cmd_tomcat(dict(cfg, server_mode="standalone"), a)
-        print("server_mode is eclipse: start/stop/restart the server from Eclipse's Servers view; Claude does not touch it. "
-              "To let Claude run Tomcat instead: `ob_deploy.py mode standalone`.")
+        print("server_mode is eclipse: start/stop/restart the server from Eclipse's Servers view; the agent does not touch it. "
+              "To let the agent run Tomcat instead: `ob_deploy.py mode standalone`.")
         return 3
     if a.action in ("start", "restart") and rt.get("eclipse_server_running"):
         print("Eclipse's server is running this webapp (same ports). Stop it in Eclipse first, or switch with "
@@ -407,7 +407,7 @@ def cmd_mode(cfg, a):
         for n, d in ob_instance.SERVER_MODES.items():
             print(f"  {n}: {d}")
         if not sys.stdin.isatty():
-            print("Switch with `ob_deploy.py mode standalone|eclipse` (Claude: ask the user which one first).")
+            print("Switch with `ob_deploy.py mode standalone|eclipse` (ask the user which one first).")
             return 0
         want = ob_instance.ask_server_mode(cur or rt.get("owner") or "standalone")
     if want == cur:
@@ -417,7 +417,7 @@ def cmd_mode(cfg, a):
         print("Eclipse's server is running this webapp: stop it in Eclipse's Servers view first, then run this again.")
         return 3
     if want == "eclipse" and rt.get("kit_tomcat_running"):
-        print("Stopping the Tomcat Claude started, so Eclipse's server gets the ports...")
+        print("Stopping the Tomcat the agent started, so Eclipse's server gets the ports...")
         rc = cmd_tomcat(dict(cfg, server_mode="standalone"), argparse.Namespace(action="stop", timeout=300, tail=40))
         if rc:
             return rc
