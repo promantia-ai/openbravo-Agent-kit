@@ -32,6 +32,7 @@ KIT = ".openbravo-kit"
 # commands every agent may run without asking (Claude: permissions.allow, Codex: rules, Antigravity: hook allow)
 ALLOW_CMDS = [["python3", f"{KIT}/bin/ob_scan.py"], ["python3", f"{KIT}/bin/ob_deploy.py"],
               ["python3", f"{KIT}/bin/ob_setup.py", "check"], ["python3", f"{KIT}/bin/ob_setup.py", "export"],
+              ["python3", f"{KIT}/bin/ob_setup.py", "profile", "export"],
               ["python3", f"{KIT}/bin/ob_eclipse.py", "check"], ["python3", f"{KIT}/bin/ob_status.py"],
               ["ant", "smartbuild"], ["ant", "compile.development"], ["ant", "compile.web"]]
 _DB_ANT = [["ant", "update.database"], ["ant", "export.database"], ["ant", "smartbuild", "-Dlocal=no"]]

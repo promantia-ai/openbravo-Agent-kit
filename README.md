@@ -107,7 +107,7 @@ flowchart LR
 **You (the set-up machine):** in the agent, ask `/ob-setup share my setup` (`$ob-setup` in Codex). `/ob-start` suggests it
 once your instance builds and runs. It writes `.openbravo-kit/ob-profile.json` and prints a message to send with it:
 ```
-To get the same Openbravo setup as my <context> instance (Openbravo <version>):
+To get the same Openbravo setup as mine (Openbravo <version>):
 1. Get access to: <repo URLs>
 2. Get the kit: git clone https://github.com/rajit-promantia/openbravo-claude-starter.git ~/tools/openbravo-claude-starter
 3. Have the Openbravo instance folder of the same release, then install the kit with the profile:
@@ -132,7 +132,7 @@ with branch, commit and confirmed role, which module comes from which folder of 
 `bbdd.sessionConfig`), `module-roles.md` and the "Project context" notes. **No passwords, hosts or local paths.**
 - Nothing the colleague wrote is overwritten: notes are filled only where empty, properties are backed up first, and their
   password stays theirs.
-- Not carried: modules that are real folders in `modules/` (listed to copy by hand), machine fixes such as log paths,
+- Not carried: modules that are untracked real folders in `modules/` (export counts them, apply names the missing ones to copy by hand), machine fixes such as log paths,
   debug ports or Eclipse files, and the database itself.
 - A profile from someone else is checked: unknown property keys and values with line breaks are ignored. Notes are copied
   as written, so keep secrets out of them.

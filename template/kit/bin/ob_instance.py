@@ -222,6 +222,10 @@ def runtime(cfg, settings, cli=None, procs=None):
     else:
         t["live_webapp"] = str(Path(t["catalina_base"], "webapps", ctx)) if t["catalina_base"] else None
     t["live_webapp_exists"] = bool(t["live_webapp"]) and Path(t["live_webapp"]).is_dir()
+    # two instances can share one Tomcat context: the deployed copy says which source tree it was built from
+    owner = read_properties(Path(t["live_webapp"], "WEB-INF/Openbravo.properties")).get("source.path") if t["live_webapp_exists"] else None
+    root = cfg.get("openbravo_root")
+    t["live_webapp_foreign"] = owner if owner and root and os.path.realpath(owner) != os.path.realpath(root) else None
     t["other_tomcats"] = [p["catalina_base"] or p["wtp_deploy"] for p in procs if not mine or p["pid"] != mine["pid"]]
     if t["catalina_base"]:
         t["log_dir"] = str(Path(t["catalina_base"], "logs"))

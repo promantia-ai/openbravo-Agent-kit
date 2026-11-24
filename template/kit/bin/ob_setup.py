@@ -233,6 +233,8 @@ def cmd_check(cfg, a):
         if mode == "eclipse" and not rt.get("live_webapp"):
             probs.append("server_mode is eclipse but Eclipse's webapp copy is unknown: start the server in Eclipse once, "
                          "then `ob_eclipse.py verify`")
+        if rt.get("live_webapp_foreign"):
+            probs.append(ob_deploy.foreign_webapp(rt))
         if not rt.get("live_webapp_exists") and mode == "standalone":
             probs.append(f"Webapp {rt.get('live_webapp')} is not deployed yet: a successful `ob_deploy.py ant smartbuild` creates it.")
         if rt.get("other_tomcats"):
@@ -450,7 +452,7 @@ def cmd_link(cfg, a):
     decisions = link_plan(ob, sources, wanted)
     mdir = Path(ob) / "modules"
     made = repaired = 0
-    counts = defaultdict(int)
+    counts, blocked = defaultdict(int), []
     for action, pkg, detail in decisions:
         dst = entry_for(mdir, pkg, Path(detail).name) if action in ("create", "repair") else None
         if action == "create" and getattr(a, "repair_only", False):
@@ -467,8 +469,13 @@ def cmd_link(cfg, a):
             repaired += 1
             detail = f"{detail} (was -> {old})"
         counts[action] += 1
-        if action != "ok" or a.verbose:
+        if action == "blocked" and getattr(a, "brief", False):
+            blocked.append(pkg)
+        elif (action != "ok" or a.verbose) and not (action == "create" and getattr(a, "brief", False)):
             print(f"{action:9} {pkg}: {detail}" + (f" [as modules/{dst.name}]" if dst is not None and dst.name != pkg else ""))
+    if blocked:
+        print(f"blocked   {len(blocked)} module(s) are real folders here, left as they are (compare with the repo copy if unsure): "
+              + ", ".join(blocked))
     print("Summary: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) +
           (f"; created {made}, repaired {repaired} link(s)." if a.apply
            else ("; dry run, add --apply to create/repair the links." if counts["create"] or counts["repair"] else "")))
@@ -567,7 +574,8 @@ def cmd_profile_export(cfg, a):
             continue
         pkg = ob_deploy.javapackage(e["real"]) or e["name"]
         if not e["repo"]:
-            local.append(pkg)
+            if not git_out(ob, "ls-files", "--", f"modules/{e['name']}/"):  # tracked ones come with the instance's code
+                local.append(pkg)
             continue
         if e["repo"] not in repos:
             url = git_out(e["repo"], "remote", "get-url", "origin")
@@ -602,12 +610,12 @@ def cmd_profile_export(cfg, a):
         if not r["url"]:
             print(f"  {r['folder']}: no 'origin' remote; the other machine can match it by folder name only")
     if local:
-        print(f"  {len(local)} module(s) are real folders, not in any repo; they must be copied by hand: {', '.join(local)}")
-    name = profile["properties"].get("context.name") or Path(ob).name
+        print(f"  {len(local)} module(s) are untracked real folders in modules/ (in no repo and not in the instance's git): "
+              "copy them to the colleague by hand; apply names the ones their instance lacks")
     access = [r["url"] for r in repos.values() if r["url"]]
     print("\nSend this to the colleague, with the profile file and the DB dump:\n")
     print("\n".join("    " + l for l in [
-        f"To get the same Openbravo setup as my {name} instance"
+        "To get the same Openbravo setup as mine"
         + (f" (Openbravo {profile['platform']['openbravo']}):" if profile["platform"]["openbravo"] else ":"),
         "1. Get access to: " + (", ".join(access) if access else "the project's repos"),
         "2. Get the kit: git clone https://github.com/rajit-promantia/openbravo-claude-starter.git ~/tools/openbravo-claude-starter",
@@ -700,12 +708,12 @@ def cmd_profile_apply(cfg, a):
     wanted = {l["javapackage"]: str(Path(local[l["repo"]], l["path"])) for l in prof.get("links") or [] if l["repo"] in local}
     waiting = [l["javapackage"] for l in prof.get("links") or [] if l["repo"] not in local]
     if wanted:
-        cmd_link(cfg, Namespace(sources=[], list=None, wanted=wanted, apply=a.apply, verbose=False))
+        cmd_link(cfg, Namespace(sources=[], list=None, wanted=wanted, apply=a.apply, verbose=False, brief=True))
     if waiting:
         print(f"  {len(waiting)} module(s) wait for a missing repo; run profile apply again after cloning it")
     hand = [m for m in prof.get("local_modules") or [] if not (Path(ob) / "modules" / m).exists()]
     if hand:
-        print(f"  copy by hand (real folders on the source machine, in no repo): {', '.join(hand)}")
+        print(f"  missing here, copy by hand (untracked real folders in the source instance's modules/): {', '.join(hand)}")
 
     print("Properties:")
     props = ob_instance.read_properties(Path(ob, "config/Openbravo.properties"))

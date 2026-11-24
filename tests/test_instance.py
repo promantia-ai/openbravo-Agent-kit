@@ -353,6 +353,29 @@ class InstanceTest(unittest.TestCase):
         r = ob_instance.runtime({"tomcat": {"catalina_home": "/cfg", "jpda_address": "8001"}}, settings, {}, [])
         self.assertEqual(r["jpda_address"], "8001")  # survives rescans and mode switches
 
+    def test_shared_tomcat_context_of_another_instance(self):
+        sys.path.insert(0, str(Path(ob_instance.__file__).parent))
+        import ob_deploy
+        settings = ob_instance.instance_settings(self.ob)
+        tb = self.t / "tomcat"
+        inf = tb / "webapps/myctx/WEB-INF"
+        inf.mkdir(parents=True)
+        cfg = {"openbravo_root": str(self.ob), "tomcat": {"catalina_home": str(tb)}}
+        (inf / "Openbravo.properties").write_text(f"source.path={self.ob}\n")
+        r = ob_instance.runtime(cfg, settings, {}, [])
+        self.assertIsNone(r["live_webapp_foreign"])  # deployed from this instance
+        self.assertEqual(len(ob_deploy.web_targets(cfg, "web/a/x.js", r)), 2)
+        (inf / "Openbravo.properties").write_text("source.path=/srv/other/openbravo\n")
+        r = ob_instance.runtime(cfg, settings, {}, [])
+        self.assertEqual(r["live_webapp_foreign"], "/srv/other/openbravo")
+        self.assertEqual([t[0] for t in ob_deploy.web_targets(cfg, "web/a/x.js", r)], [Path(self.ob, "WebContent/web")])
+        self.assertIn("another instance (/srv/other/openbravo)", ob_deploy.foreign_webapp(r))
+        with mock.patch.object(ob_deploy, "live_runtime", return_value=r), mock.patch("subprocess.run") as run, \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(ob_deploy.cmd_ant(cfg, mock.Mock(args=["smartbuild"])), 3)
+            self.assertEqual(ob_deploy.cmd_tomcat(cfg, mock.Mock(action="restart")), 3)
+        run.assert_not_called()
+
     def test_server_mode_decides_owner_and_live_webapp(self):
         settings = ob_instance.instance_settings(self.ob)
         tb = self.t / "tomcat"

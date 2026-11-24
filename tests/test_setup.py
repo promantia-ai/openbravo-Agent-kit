@@ -427,7 +427,7 @@ class SetupTest(unittest.TestCase):
         self.assertIn("1 module(s) wait for a missing repo", out)
         self.assertIn(f"[you] python3 .openbravo-kit/bin/ob_scan.py --custom-prefix com.acme --repo-role "
                       f"{os.path.realpath(clones / 'acme-custom')}=custom", out)
-        self.assertIn("copy by hand", out)
+        self.assertIn("missing here, copy by hand", out)
         arch = (tgt / "docs/ob/architecture.md").read_text()
         self.assertIn("### Version and stack\n- 19Q3, Web POS\n", arch)
         self.assertIn("### Terms\n- mine", arch)  # written answers are never replaced
@@ -443,7 +443,7 @@ class SetupTest(unittest.TestCase):
         self.assertTrue((self.out / "ob-profile.json").is_file())
         self.assertFalse(any("setup profile" in t for t in ob_status.open_steps(self.out, self.ob / "docs/ob/architecture.md")))
         _, out = quiet(ob_setup.cmd_profile_export, self.cfg, Namespace(out=None))
-        self.assertIn("my myctx instance", out)
+        self.assertIn("same Openbravo setup as mine", out)
         self.assertIn("install.py <your instance> --profile <path to>/ob-profile.json", out)
         self.assertIn("type /ob-start", out)
 
