@@ -7,6 +7,12 @@
                                             Broken links (instance copied from another machine) are repaired to the
                                             repo copy whose path ends like the old target; --repair-only adds nothing new
   ob_setup.py export [--out FILE]           write the current modules/ links to a list file (reusable with link --list)
+  ob_setup.py profile export [--out FILE]   write this setup (repos by remote URL + branch, module links, repo roles, setup
+                                            properties, notes) to one JSON file; no passwords, hosts or local paths
+  ob_setup.py profile apply FILE [--repos-dir DIR]... [--dump FILE] [--apply]
+                                            reproduce that setup here: find the repos under DIR by remote URL, link the
+                                            modules, set the properties, fill empty notes; prints clone/checkout, rescan,
+                                            DB and build steps. Dry run by default; never overwrites
   ob_setup.py properties --set KEY=VALUE... [--apply]
                                             change Openbravo.properties keys (backup first); dry run by default
   ob_setup.py templates [--apply]           create missing config files from config/*.template (what `ant setup` does
@@ -19,12 +25,15 @@ Anything that replaces or deletes (repointing a link, dropping a DB, update.data
 the agent to run through Bash, where the safety hook asks the user.
 """
 import argparse
+import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import time
+from argparse import Namespace
 from collections import defaultdict
 from pathlib import Path
 
@@ -34,6 +43,8 @@ import ob_agents  # noqa: E402
 import ob_deploy  # noqa: E402
 import ob_hook  # noqa: E402
 import ob_instance  # noqa: E402
+import ob_scan  # noqa: E402
+import ob_status  # noqa: E402
 
 MARKER = Path("src-db/database/sourcedata/AD_MODULE.xml")
 SKIP = {".git", "build", "node_modules", "target", "WebContent", "src", "src-db", "web", "lib"}
@@ -92,6 +103,8 @@ def jdk_candidates(cfg):
 
 
 def tomcat_version(home):
+    if not home:
+        return None
     try:
         m = re.search(r"Apache Tomcat Version ([\d.]+)", Path(home, "RELEASE-NOTES").read_text(errors="ignore"))
         return m.group(1) if m else None
@@ -429,10 +442,10 @@ def importers(mdir, javapackage, limit=3):
 
 def cmd_link(cfg, a):
     ob = cfg.get("openbravo_root")
-    if not a.sources and not a.list:
+    wanted = read_list(a.list) if a.list else getattr(a, "wanted", None)  # wanted: {javapackage: path} from profile apply
+    if not a.sources and not wanted:
         print("Give repos or folders of repos to link from (and/or --list FILE).")
         return 2
-    wanted = read_list(a.list) if a.list else None
     sources = a.sources  # list entries carry their own targets (relative to modules/)
     decisions = link_plan(ob, sources, wanted)
     mdir = Path(ob) / "modules"
@@ -478,6 +491,246 @@ def cmd_export(cfg, a):
     out.write_text("\n".join(lines) + "\n")
     print(f"Wrote {len(lines) - 2} entries to {out}")
     return 0
+
+
+# ------------------------------------------------------------------ setup profile: this setup -> another instance
+PROFILE_VERSION = 1
+# Openbravo.properties keys that describe the setup, not the machine: never passwords, paths or hosts
+PROFILE_PROPS = ("context.name", "deploy.mode", "bbdd.rdbms", "bbdd.driver", "bbdd.sid", "bbdd.user", "bbdd.sessionConfig")
+CONTEXT = "## Project context"
+
+
+def git_out(repo, *args):
+    rc, out = run(["git", "-C", str(repo), *args])
+    return out if rc == 0 and out else None
+
+
+def repo_key(url):
+    """One key per repo whatever the clone URL: https://u@host/a/b.git, git@host:a/b, ssh://git@host/a/b -> host/a/b."""
+    u = re.sub(r"^[\w+.-]+://(?:[^@/]+@)?", "", url.strip())
+    u = re.sub(r"^[^@/:]+@([^:/]+):", r"\1/", u)
+    return u.rstrip("/").removesuffix(".git").lower()
+
+
+def core_version(ob):
+    return next((r.get("VERSION") for r in ob_scan.rows(Path(ob) / MARKER, "AD_MODULE")
+                 if r.get("JAVAPACKAGE") == "org.openbravo"), None)
+
+
+def major(v):
+    """'1.8.0_292' -> '8', '11.0.2' -> '11', '8.5.100' -> '8'."""
+    parts = (v or "").split(".")
+    return parts[1] if parts[0] == "1" and len(parts) > 1 else parts[0]
+
+
+def context_sections(text):
+    """{heading: body} under '## Project context' in architecture.md."""
+    out, cur = {}, None
+    for line in ob_status.section(text, CONTEXT):
+        if line.startswith("### "):
+            cur = line[4:].strip()
+            out[cur] = []
+        elif cur:
+            out[cur].append(line)
+    return {k: "\n".join(v).strip() for k, v in out.items()}
+
+
+def fill_context(text, ctx):
+    """The profile's answers under the Project context headings that are empty here; written ones are never touched."""
+    have = context_sections(text)
+    pending = {h: b for h, b in ctx.items() if b and not have.get(h)}
+    filled = list(pending)
+    if not pending:
+        return text, filled
+    lines = text.splitlines()
+    if CONTEXT not in (l.strip() for l in lines):
+        lines += ["", CONTEXT]
+    out, inside = [], False
+    for line in lines + ["## end"]:
+        if inside and line.startswith("## "):  # end of the section: headings missing here go last
+            out += [x for h, b in pending.items() for x in (f"### {h}", b, "")]
+            pending, inside = {}, False
+        out.append(line)
+        if line.strip() == CONTEXT:
+            inside = True
+        elif inside and line.startswith("### ") and line[4:].strip() in pending:
+            out.append(pending.pop(line[4:].strip()))
+    return "\n".join(out[:-1]) + "\n", filled
+
+
+def cmd_profile_export(cfg, a):
+    ob = cfg["openbravo_root"]
+    t = cfg.get("tomcat") or {}
+    repos, links, local = {}, [], []
+    for e in ob_instance.module_entries(ob):
+        if e.get("broken"):
+            continue
+        pkg = ob_deploy.javapackage(e["real"]) or e["name"]
+        if not e["repo"]:
+            local.append(pkg)
+            continue
+        if e["repo"] not in repos:
+            url = git_out(e["repo"], "remote", "get-url", "origin")
+            r = (cfg.get("repos") or {}).get(e["repo"]) or {}
+            repos[e["repo"]] = {"id": repo_key(url) if url else Path(e["repo"]).name, "url": url,
+                                "folder": Path(e["repo"]).name,
+                                "branch": git_out(e["repo"], "symbolic-ref", "--short", "-q", "HEAD"),
+                                "commit": git_out(e["repo"], "rev-parse", "HEAD"),
+                                "role": r.get("role") if r.get("confirmed") else None}
+        links.append({"javapackage": pkg, "repo": repos[e["repo"]]["id"],
+                      "path": os.path.relpath(e["real"], e["repo"])})
+    props = ob_instance.read_properties(Path(ob, "config/Openbravo.properties"))
+    roles, arch = ob_deploy.HERE / "module-roles.md", ob_deploy.HERE.parent / "docs/ob/architecture.md"
+    profile = {
+        "kit_profile": PROFILE_VERSION,
+        "platform": {"openbravo": core_version(ob), "java": java_version(t.get("java_home")),
+                     "tomcat": tomcat_version(t.get("catalina_home"))},
+        "server_mode": cfg.get("server_mode"),
+        "custom_prefixes": cfg.get("custom_prefixes") or [],
+        "repos": list(repos.values()),
+        "links": links,
+        "local_modules": local,
+        "properties": {k: props[k] for k in PROFILE_PROPS if props.get(k)},
+        "notes": {"module_roles": roles.read_text() if roles.is_file() else "",
+                  "project_context": context_sections(arch.read_text()) if arch.is_file() else {}},
+    }
+    out = Path(a.out) if a.out else ob_deploy.HERE / "ob-profile.json"
+    out.write_text(json.dumps(profile, indent=2) + "\n")
+    print(f"Wrote {out}: {len(repos)} repo(s), {len(links)} linked module(s). No passwords, hosts or local paths.")
+    for r in repos.values():
+        if not r["url"]:
+            print(f"  {r['folder']}: no 'origin' remote; the other machine can match it by folder name only")
+    if local:
+        print(f"  {len(local)} module(s) are real folders, not in any repo; they must be copied by hand: {', '.join(local)}")
+    print("Give it to the other developer with the DB dump; they run: "
+          "python3 .openbravo-kit/bin/ob_setup.py profile apply <file> --repos-dir <where their repos are> [--dump <file>]")
+    return 0
+
+
+def find_repos(dirs, depth=3):
+    """Git repos in or under `dirs`: ({repo_key(origin): path}, {folder name: [paths]})."""
+    by_key, by_folder = {}, defaultdict(list)
+
+    def walk(p, d):
+        if (p / ".git").exists():
+            real = os.path.realpath(p)
+            if real in by_folder[p.name]:
+                return
+            by_folder[p.name].append(real)
+            url = git_out(p, "remote", "get-url", "origin")
+            if url:
+                by_key.setdefault(repo_key(url), real)
+            return
+        try:
+            kids = sorted(c for c in p.iterdir() if c.is_dir() and c.name not in SKIP and not c.name.startswith("."))
+        except OSError:
+            return
+        for c in kids if d else ():
+            walk(c, d - 1)
+    for d in dirs:
+        walk(Path(d).expanduser(), depth)
+    return by_key, by_folder
+
+
+def cmd_profile_apply(cfg, a):
+    ob = cfg["openbravo_root"]
+    try:
+        prof = json.loads(Path(a.file).read_text())
+    except (OSError, ValueError) as e:
+        print(f"Cannot read the profile {a.file}: {e}")
+        return 2
+    if not isinstance(prof, dict) or prof.get("kit_profile") != PROFILE_VERSION:
+        print(f"{a.file} is not a setup profile this kit understands (made by `ob_setup.py profile export`).")
+        return 2
+    t = cfg.get("tomcat") or {}
+    print("Platform (profile / here):")
+    here = {"openbravo": core_version(ob), "java": java_version(t.get("java_home")), "tomcat": tomcat_version(t.get("catalina_home"))}
+    for k, v in here.items():
+        want = (prof.get("platform") or {}).get(k)
+        differs = want and v and (want != v if k == "openbravo" else major(want) != major(v))
+        print(f"  {k:10} {want or '?'} / {v or '?'}" + ("   <- differs" if differs else ""))
+
+    print("Repos:")
+    by_key, by_folder = find_repos([*a.repos_dir, *(cfg.get("repos") or {})])
+    local, steps = {}, []
+    for r in prof.get("repos") or []:
+        hits = by_folder.get(r["folder"]) or []
+        path = by_key.get(r["id"]) or (hits[0] if len(hits) == 1 else None)  # folder name: a repo with no remote
+        if not path:
+            dest = Path(a.repos_dir[0] if a.repos_dir else "<repos dir>") / r["folder"]
+            steps.append(f"[you] git clone {'-b ' + shlex.quote(r['branch']) + ' ' if r.get('branch') else ''}"
+                         f"{shlex.quote(r['url'])} {shlex.quote(str(dest))}" if r.get("url")
+                         else f"[you] get a copy of the repo '{r['folder']}' (it has no remote on the source machine)")
+            print(f"  missing  {r['id']}")
+            continue
+        local[r["id"]] = path
+        branch = git_out(path, "symbolic-ref", "--short", "-q", "HEAD")
+        print(f"  found    {r['id']} -> {path} ({branch or 'detached'})")
+        if r.get("branch") and branch != r["branch"]:
+            steps.append(f"[you] git -C {shlex.quote(path)} checkout {shlex.quote(r['branch'])}"
+                         f"   # now on {branch or 'a detached HEAD'}; commit or stash local changes first")
+        elif r.get("commit") and git_out(path, "rev-parse", "HEAD") != r["commit"]:
+            print(f"           same branch, other commit than the profile ({r['commit'][:10]}): pull if you need the same code")
+
+    print("Module links:")
+    wanted = {l["javapackage"]: str(Path(local[l["repo"]], l["path"])) for l in prof.get("links") or [] if l["repo"] in local}
+    waiting = [l["javapackage"] for l in prof.get("links") or [] if l["repo"] not in local]
+    if wanted:
+        cmd_link(cfg, Namespace(sources=[], list=None, wanted=wanted, apply=a.apply, verbose=False))
+    if waiting:
+        print(f"  {len(waiting)} module(s) wait for a missing repo; run profile apply again after cloning it")
+    hand = [m for m in prof.get("local_modules") or [] if not (Path(ob) / "modules" / m).exists()]
+    if hand:
+        print(f"  copy by hand (real folders on the source machine, in no repo): {', '.join(hand)}")
+
+    print("Properties:")
+    props = ob_instance.read_properties(Path(ob, "config/Openbravo.properties"))
+    sets, refused = [], []
+    for k, v in (prof.get("properties") or {}).items():
+        if k not in PROFILE_PROPS or not isinstance(v, str) or "\n" in v or "\r" in v:
+            refused.append(k)  # the profile comes from another machine: only plain values of the known keys
+        elif props.get(k) != v:
+            sets.append(f"{k}={v}")
+    if refused:
+        print(f"  ignored (not setup keys, or not plain values): {', '.join(refused)}")
+    if sets:
+        cmd_properties(cfg, Namespace(set=sets, apply=a.apply))
+    else:
+        print("  same as the profile")
+
+    print("Notes:")
+    kit = ob_deploy.HERE
+    roles_txt, ctx = (prof.get("notes") or {}).get("module_roles"), (prof.get("notes") or {}).get("project_context") or {}
+    roles_file, arch = kit / "module-roles.md", kit.parent / "docs/ob/architecture.md"
+    cur = roles_file.read_text() if roles_file.is_file() else ""
+    pkgs = [l["javapackage"] for l in prof.get("links") or []]
+    if roles_txt and not any(f"`{p}`" in cur for p in pkgs):
+        print(f"  {'added' if a.apply else 'would add'} the module roles from the profile to {roles_file}")
+        if a.apply:
+            roles_file.write_text(cur.rstrip() + "\n\n<!-- from the setup profile -->\n" + roles_txt)
+    new, filled = fill_context(arch.read_text() if arch.is_file() else "", ctx)
+    if filled:
+        print(f"  {'filled' if a.apply else 'would fill'} Project context: {', '.join(filled)}")
+        if a.apply:
+            arch.parent.mkdir(parents=True, exist_ok=True)
+            arch.write_text(new)
+    if not a.apply:
+        print("Dry run; add --apply to link the modules, set the properties and fill the notes (nothing is ever overwritten).")
+
+    scan = [f"--custom-prefix {shlex.quote(p)}" for p in sorted(set(cfg.get("custom_prefixes") or []) | set(prof.get("custom_prefixes") or []))
+            ] if set(prof.get("custom_prefixes") or []) - set(cfg.get("custom_prefixes") or []) else []
+    have = cfg.get("repos") or {}
+    roles = {path: r["role"] for r in prof.get("repos") or [] if (path := local.get(r["id"])) and r.get("role") in ob_instance.ROLES
+             and not (have.get(path, {}).get("confirmed") and have[path].get("role") == r["role"])}
+    scan += [f"--repo-role {shlex.quote(f'{p}={role}')}" for p, role in sorted(roles.items())]
+    steps.append(("[you] " if "custom" in roles.values() else "") + "python3 .openbravo-kit/bin/ob_scan.py " + " ".join(scan)
+                 + "   # rescan" + (" with the profile's repo roles (making a repo custom needs your terminal)" if roles else ""))
+    if prof.get("server_mode") in ("standalone", "eclipse") and prof["server_mode"] != cfg.get("server_mode"):
+        steps.append(f"python3 .openbravo-kit/bin/ob_deploy.py mode {prof['server_mode']}")
+    print()
+    print_steps(steps)
+    print("\nThen the database and first build:")
+    return cmd_commands(cfg, Namespace(dump=a.dump))
 
 
 # ------------------------------------------------------------------ properties
@@ -628,6 +881,13 @@ def main(argv=None):
     p.add_argument("--repair-only", action="store_true", help="only repair broken links; link no new modules")
     p = sub.add_parser("export")
     p.add_argument("--out")
+    p = sub.add_parser("profile")
+    p.add_argument("action", choices=("export", "apply"))
+    p.add_argument("file", nargs="?", help="apply: the profile file")
+    p.add_argument("--out", help="export: where to write (default .openbravo-kit/ob-profile.json)")
+    p.add_argument("--repos-dir", action="append", default=[], help="apply: folder holding your clones (repeatable)")
+    p.add_argument("--dump", help="apply: DB dump for the printed restore steps")
+    p.add_argument("--apply", action="store_true")
     p = sub.add_parser("properties")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
     p.add_argument("--apply", action="store_true")
@@ -642,6 +902,10 @@ def main(argv=None):
     if not cfg.get("openbravo_root"):
         print("No openbravo_root in .openbravo-kit/config.json; run install.py or ob_scan.py --openbravo <dir> first (adding an Openbravo root, custom root or other folder needs the developer at a real terminal: show the line and let them run it).")
         return 2
+    if a.cmd == "profile":
+        if a.action == "apply" and not a.file:
+            ap.error("profile apply needs the profile file")
+        return (cmd_profile_export if a.action == "export" else cmd_profile_apply)(cfg, a)
     return {"check": cmd_check, "link": cmd_link, "export": cmd_export, "properties": cmd_properties,
             "templates": cmd_templates, "pgpass": cmd_pgpass, "commands": cmd_commands}[a.cmd](cfg, a)
 

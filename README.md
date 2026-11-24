@@ -92,6 +92,33 @@ The indexes describe the code as it was at the last scan. Rescan after: linking,
 branches in several repos; upgrading Openbravo or a vendor module; installing a new release of the kit (install does it).
 `module-roles.md` and your notes survive every rescan.
 
+### 8. Same setup on a colleague's machine (setup profile)
+Once one instance is set up, export how it is set up and let a colleague reproduce it on theirs. On the set-up machine:
+```bash
+python3 .openbravo-kit/bin/ob_setup.py profile export        # writes .openbravo-kit/ob-profile.json
+```
+The profile holds the Openbravo / JDK / Tomcat versions, server mode, custom prefixes, each repo by its `origin` URL with
+branch, commit and confirmed role, which module comes from which folder of which repo, the setup keys of
+`Openbravo.properties` (`context.name`, `deploy.mode`, `bbdd.rdbms`, `bbdd.driver`, `bbdd.sid`, `bbdd.user`,
+`bbdd.sessionConfig`), `module-roles.md` and the "Project context" notes. **No passwords, hosts or local paths.**
+
+The colleague needs the same Openbravo release's instance folder with the kit installed (step 3), access to the repos,
+and the DB dump (shared separately). Then, in their instance:
+```bash
+python3 .openbravo-kit/bin/ob_setup.py profile apply ob-profile.json --repos-dir ~/git [--dump retail.dmp]
+```
+- Dry run first: compares versions, finds their clones under `--repos-dir` by remote URL (any folder name, https or ssh),
+  and lists what it would link, set and fill. Add `--apply` to do it; rerunning is safe.
+- `--apply` links the modules, sets those properties (backup first) and fills only empty note headings. Nothing they
+  wrote is overwritten; their password stays theirs.
+- Printed for them to run: `git clone` for a missing repo (then apply again), `git checkout` for a repo on another branch,
+  the rescan with the profile's repo roles (making a repo custom needs their terminal), then the DB restore, first build
+  and Tomcat start.
+- Not carried: modules that are real folders in `modules/` (listed to copy by hand), machine fixes such as log paths,
+  debug ports or Eclipse files, and the database itself.
+- A profile from someone else is checked: unknown property keys and values with line breaks are ignored. Notes are
+  copied as written, so keep secrets out of them.
+
 ## Supported agents
 
 One instance can be set up for Claude Code, Codex and Antigravity (`agy`), each with the same skills, rules and guards.
@@ -294,7 +321,7 @@ The full guide is installed with the kit as `.openbravo-kit/eclipse-guide.md`
 | `/ob-map` | scan, confirm repo roles, write module roles, summary of risks and environment |
 | `/ob-customize` | requirement → plan.md (with core/vendor example) → implement in a custom module → `/ob-deploy` → review → implementation.md |
 | `/ob-deploy` | what changed since the last deploy and the cheapest step to show it (copy+reload, smartbuild, DB update, restart) |
-| `/ob-setup` | doctor, link modules from repos (or run the team's link script), export/restore link lists, properties, DB steps |
+| `/ob-setup` | doctor, link modules from repos (or run the team's link script), export/restore link lists, setup profile for a colleague's machine, properties, DB steps |
 | `/ob-eclipse` | optional: regenerate `.classpath` / WTP component from Openbravo's templates, verify Eclipse's webapp, UI steps |
 
 Helper agents: `ob-tracer` (read-only: where does this moment happen, which hook fires there), `ob-reviewer` (checks a finished change).

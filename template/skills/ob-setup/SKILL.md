@@ -28,6 +28,11 @@ show what a step will do, run it only after the user agrees, then re-check.
    - Then `link ... --apply`, rescan (`ob_scan.py`), and confirm new repo roles with the ob-map skill (`/ob-map`, in Codex `$ob-map`).
    - `ob_setup.py export` saves the current links to `.openbravo-kit/module-links.txt`; `link --list <file> --apply`
      recreates them on another machine or instance.
+   - **Same setup as a teammate's machine**: on theirs, `ob_setup.py profile export` writes `.openbravo-kit/ob-profile.json`
+     (repos by remote URL and branch, module links, repo roles, setup properties, notes; no passwords, hosts or local paths).
+     Here: `ob_setup.py profile apply <file> --repos-dir <folder with the clones> [--dump <file>]` (dry run), read it out,
+     then add `--apply`: it links modules, sets the properties and fills only empty notes. The printed `git clone` /
+     `git checkout` and role-widening rescan lines are `[you]` lines; after cloning, run `profile apply` again.
 3. **Config, database and first build**: `ob_setup.py commands [--dump <file>]` prints the steps in order. Without
    `config/Openbravo.properties` it prints only the setup part (non-interactive `ant setup` when the release supports
    it, else `ob_setup.py templates --apply`, then the properties line); after those, run `commands` again for the

@@ -365,6 +365,95 @@ class SetupTest(unittest.TestCase):
         self.assertNotIn("s3cret", out)
         self.assertIn("'***'", out)
 
+    # ---------------------------------------------------------------- setup profile
+    def export_profile(self):
+        subprocess.run(["git", "-C", str(self.repo_a), "remote", "add", "origin", "https://example.com/Acme/custom-a.git"], check=True)
+        subprocess.run(["git", "-C", str(self.repo_b), "remote", "add", "origin", "git@example.com:ob/posterminal.git"], check=True)
+        (self.out / "module-roles.md").write_text("# Custom module roles\n\n- `com.acme.pos`: POS screens\n")
+        arch = self.ob / "docs/ob/architecture.md"
+        arch.parent.mkdir(parents=True)
+        arch.write_text("# Architecture\n\n## Project context\n### Version and stack\n- 19Q3, Web POS\n### Terms\n- RR: return receipt\n")
+        prof = self.t / "ob-profile.json"
+        quiet(ob_setup.cmd_profile_export, self.cfg, Namespace(out=str(prof)))
+        return prof
+
+    def target(self):
+        """A second instance on 'another machine': repo A cloned under another folder name with an ssh remote, repo B missing."""
+        tgt = self.t / "other/openbravo"
+        (tgt / "src-core").mkdir(parents=True)
+        (tgt / "build.xml").write_text("<project/>")
+        (tgt / "config").mkdir()
+        (tgt / "config/Openbravo.properties").write_text("context.name=openbravo\nbbdd.sid=x\nbbdd.user=u\nbbdd.password=mine\n")
+        (tgt / "modules").mkdir()
+        (tgt / "docs/ob").mkdir(parents=True)
+        (tgt / "docs/ob/architecture.md").write_text("# Architecture\n\n## Project context\n### Version and stack\n\n### Terms\n- mine\n\n## Other\n")
+        clones = self.t / "other/git"
+        shutil.copytree(self.repo_a, clones / "acme-custom")
+        subprocess.run(["git", "-C", str(clones / "acme-custom"), "remote", "set-url", "origin", "git@example.com:acme/custom-a"], check=True)
+        kit = tgt / ".openbravo-kit"
+        kit.mkdir()
+        (kit / "config.json").write_text(json.dumps({"openbravo_root": str(tgt)}))
+        ob_deploy.HERE = kit
+        return tgt, clones, ob_deploy.load_cfg()
+
+    def test_profile_export_has_no_secrets_or_local_paths(self):
+        p = json.loads(self.export_profile().read_text())
+        self.assertNotIn(str(self.t), json.dumps(p))
+        self.assertEqual(p["properties"], {"context.name": "myctx", "deploy.mode": "class", "bbdd.sid": "db", "bbdd.user": "u"})
+        repos = {r["id"]: r for r in p["repos"]}
+        self.assertEqual(set(repos), {"example.com/acme/custom-a", "example.com/ob/posterminal"})
+        self.assertEqual(repos["example.com/acme/custom-a"]["role"], "custom")
+        self.assertIn({"javapackage": "com.acme.pos", "repo": "example.com/acme/custom-a", "path": "com.acme.pos"}, p["links"])
+        self.assertIn("com.acme.local", p["local_modules"])
+        self.assertEqual(p["notes"]["project_context"]["Terms"], "- RR: return receipt")
+
+    def test_profile_apply_reproduces_the_setup(self):
+        prof = self.export_profile()
+        tgt, clones, cfg = self.target()
+        args = Namespace(file=str(prof), repos_dir=[str(clones)], dump=None, apply=False)
+        rc, out = quiet(ob_setup.cmd_profile_apply, cfg, args)
+        self.assertEqual(rc, 0)
+        self.assertEqual(list((tgt / "modules").iterdir()), [])  # dry run changes nothing
+        self.assertIn("context.name=openbravo", (tgt / "config/Openbravo.properties").read_text())
+        args.apply = True
+        rc, out = quiet(ob_setup.cmd_profile_apply, cfg, args)
+        self.assertEqual((tgt / "modules/com.acme.pos").resolve(), (clones / "acme-custom/com.acme.pos").resolve())
+        self.assertTrue((tgt / "modules/com.acme.util").is_symlink())
+        props = (tgt / "config/Openbravo.properties").read_text()
+        self.assertIn("context.name=myctx", props)
+        self.assertIn("bbdd.password=mine", props)  # never carried
+        self.assertRegex(out, r"\[you\] git clone -b \S+ git@example.com:ob/posterminal.git ")  # repo B is missing: printed, not run
+        self.assertIn("1 module(s) wait for a missing repo", out)
+        self.assertIn(f"[you] python3 .openbravo-kit/bin/ob_scan.py --custom-prefix com.acme --repo-role "
+                      f"{os.path.realpath(clones / 'acme-custom')}=custom", out)
+        self.assertIn("copy by hand", out)
+        arch = (tgt / "docs/ob/architecture.md").read_text()
+        self.assertIn("### Version and stack\n- 19Q3, Web POS\n", arch)
+        self.assertIn("### Terms\n- mine", arch)  # written answers are never replaced
+        self.assertNotIn("return receipt", arch)
+        self.assertLess(arch.index("19Q3"), arch.index("## Other"))
+        self.assertIn("`com.acme.pos`: POS screens", (tgt / ".openbravo-kit/module-roles.md").read_text())
+        rc, again = quiet(ob_setup.cmd_profile_apply, cfg, args)  # rerun: nothing new to do
+        self.assertNotIn("Project context:", again)
+        self.assertEqual(arch, (tgt / "docs/ob/architecture.md").read_text())
+
+    def test_profile_apply_ignores_keys_it_does_not_own(self):
+        prof = self.export_profile()
+        p = json.loads(prof.read_text())
+        p["properties"].update({"source.path": "/evil", "bbdd.user": "u\nbbdd.password=x"})
+        prof.write_text(json.dumps(p))
+        tgt, clones, cfg = self.target()
+        rc, out = quiet(ob_setup.cmd_profile_apply, cfg, Namespace(file=str(prof), repos_dir=[str(clones)], dump=None, apply=True))
+        props = (tgt / "config/Openbravo.properties").read_text()
+        self.assertNotIn("/evil", props)
+        self.assertIn("bbdd.password=mine\n", props)
+        self.assertNotIn("bbdd.password=x", props)
+        self.assertIn("ignored (not setup keys, or not plain values): bbdd.user, source.path", out)
+
+    def test_repo_key(self):
+        for url in ("https://u@Example.com/acme/a.git", "git@example.com:acme/a", "ssh://git@example.com/acme/a/"):
+            self.assertEqual(ob_setup.repo_key(url), "example.com/acme/a")
+
 
 if __name__ == "__main__":
     unittest.main()
