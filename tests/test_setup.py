@@ -334,6 +334,61 @@ class SetupTest(unittest.TestCase):
         self.assertIn(str(extra), (self.ob / ".claude/settings.local.json").read_text())
         self.assertIn("claude: hooks in place and firing", self.doctor("claude"))
 
+    def browser_cfg(self, node="v22.1.0", **over):
+        bin_ = self.t / "nodebin"
+        bin_.mkdir(exist_ok=True)
+        (bin_ / "node").write_text(f"#!/bin/sh\necho {node}\n")
+        (bin_ / "node").chmod(0o755)
+        (bin_ / "npx").write_text("#!/bin/sh\n")
+        (bin_ / "npx").chmod(0o755)
+        chrome = self.t / "chrome"
+        chrome.write_text("#!/bin/sh\n")
+        chrome.chmod(0o755)
+        self.cfg["browser"] = {"enabled": True, "npx": str(bin_ / "npx"), "backoffice_executable": str(chrome),
+                               "pos": {"storage": "WebSQL", "choice": "old", "reason": "WebSQL per terminal",
+                                       "ob_version": "PR19Q3.4", "mismatch": ""}, **over}
+        self.cfg["browser"]["pos_executable"] = self.cfg["browser"].get("pos_executable", str(chrome))
+
+    def test_doctor_pos_line(self):
+        self.browser_cfg()
+        out = self.doctor("claude")
+        self.assertIn("PR19Q3.4 · POS storage WebSQL → POS browser: old (WebSQL per terminal)", out)
+        self.assertIn("node v22.1.0", out)
+
+    def test_doctor_mismatch_problem(self):
+        self.browser_cfg()
+        self.cfg["browser"]["pos"]["mismatch"] = "the terminal needs WebSQL but the code is WASM only"
+        out = self.doctor("claude")
+        self.assertIn("the terminal needs WebSQL but the code is WASM only", out.split("Problems")[-1])
+
+    def test_doctor_old_node_problem(self):
+        self.browser_cfg(node="v18.19.0")
+        self.assertIn("node v18.19.0", self.doctor("claude").split("Problems")[-1])
+
+    def test_doctor_missing_chromium_problem(self):
+        self.browser_cfg(pos_executable=str(self.t / "nope"))
+        probs = self.doctor("claude").split("Problems")[-1]
+        self.assertIn("ob_setup.py browser install", probs)
+        self.assertIn("POS", probs)
+
+    def test_doctor_profile_lock_message(self):
+        self.browser_cfg()
+        prof = self.out / "browser/profile"
+        prof.mkdir(parents=True)
+        os.symlink(f"host-{os.getpid()}", prof / "SingletonLock")
+        out = self.doctor("claude")
+        self.assertIn("the agent's browser is in use by another session (profile lock)", out)
+        (prof / "SingletonLock").unlink()
+        os.symlink("host-999999999", prof / "SingletonLock")
+        out = self.doctor("claude")
+        self.assertNotIn("in use by another session", out)
+        self.assertIn("stale lock", out)
+
+    def test_doctor_browser_off_line(self):
+        self.assertIn("browser: off (install.py --browser to add)", self.doctor("claude"))
+        self.browser_cfg()
+        self.assertNotIn("browser: off", self.doctor("claude"))
+
     def test_doctor_no_git_core_detection_off(self):
         self.assertNotIn("core-change detection is off", self.doctor("claude"))
         shutil.rmtree(self.ob / ".git")

@@ -40,6 +40,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import guard_bash  # noqa: E402
 import ob_agents  # noqa: E402
+import ob_browser  # noqa: E402
 import ob_deploy  # noqa: E402
 import ob_hook  # noqa: E402
 import ob_instance  # noqa: E402
@@ -283,6 +284,7 @@ def cmd_check(cfg, a):
         ok.append(f"Team link script(s) found: {', '.join(scripts)}")
 
     agent_checks(cfg, ok, probs)
+    browser_checks(cfg, ok, probs)
 
     print("OK")
     for x in ok:
@@ -328,6 +330,77 @@ def agent_checks(cfg, ok, probs):
     drops = ob_hook.guard_drops(ws)
     if drops:
         probs.append(ob_hook.guard_note(drops))
+
+
+def browser_checks(cfg, ok, probs):
+    """The agent's browser: node, Chromium builds, POS decision, agent entries, profile locks. Never reads profile contents."""
+    b = cfg.get("browser") or {}
+    if not b.get("enabled"):
+        ok.append("browser: off (install.py --browser to add)")
+        return
+    ws = Path(ob_deploy.HERE).parent.resolve()
+    install = "python3 .openbravo-kit/bin/ob_setup.py browser install"
+    npx = b.get("npx") or ob_browser.find_npx()
+    node = str(Path(npx).with_name("node")) if npx else ""
+    v = run([node, "--version"])[1].strip() if npx else "not found"
+    if not npx or ob_browser._node_major(node) < ob_browser.NODE_MIN:
+        probs.append(f"browser: node {v} (npx {npx}); the browser server needs node {ob_browser.NODE_MIN}+. "
+                     f"Install it (nvm install {ob_browser.NODE_MIN}) and rerun install.py --browser.")
+    else:
+        ok.append(f"browser: npx {npx}, node {v}")
+    pos = b.get("pos") or {}
+    if pos.get("ob_version") or pos.get("choice"):
+        ok.append(f"{pos.get('ob_version')} · POS storage {pos.get('storage')} → POS browser: {pos.get('choice')} "
+                  f"({pos.get('reason')})")
+    if pos.get("mismatch"):
+        probs.append(f"POS browser: {pos['mismatch']}")
+    need = [("backoffice", b.get("backoffice_executable"))]
+    if pos.get("choice") == "old":
+        need.append(("POS", b.get("pos_executable")))
+    for kind, exe in need:
+        if exe and os.access(exe, os.X_OK) and Path(exe).is_file():
+            ok.append(f"{kind} Chromium build present: {exe}")
+        else:
+            probs.append(f"{kind} Chromium build missing ({exe or 'not recorded'}): {install}")
+    cached = any(json.loads(f.read_text() or "{}").get("version") == ob_browser.MCP_VERSION
+                 for f in Path.home().glob(".npm/_npx/*/node_modules/@playwright/mcp/package.json")
+                 if f.is_file())
+    if not cached:
+        ok.append(f"first browser start downloads @playwright/mcp@{ob_browser.MCP_VERSION}")
+    want = ob_agents.browser_servers(cfg)
+    for agent in cfg.get("agents") or []:
+        if agent == "claude":
+            have = (guard_bash.load_json(ws / ".mcp.json", {}).get("mcpServers") or {})
+        elif agent == "codex" and b.get("codex_unguarded"):
+            try:
+                have = {n: 1 for n in want if f"[mcp_servers.{n}]" in (ws / ".codex/config.toml").read_text()}
+            except OSError:
+                have = {}
+        else:
+            continue
+        gone = [n for n in want if n not in have]
+        if gone:
+            probs.append(f"{agent}: browser server entries missing ({', '.join(gone)}). Rerun install.py --browser.")
+        else:
+            ok.append(f"{agent}: browser entries in place")
+    kit = Path(ob_deploy.HERE)
+    for sub in ("profile", "pos-profile") if pos.get("choice") == "old" else ("profile",):
+        prof = kit / "browser" / sub
+        if not prof.is_dir():
+            ok.append(f"browser {sub} folder not there yet; the first browser start creates it")
+            continue
+        lock = prof / "SingletonLock"
+        if not lock.is_symlink():
+            continue
+        try:  # Chromium's lock is a symlink <hostname>-<pid>
+            pid = int(os.readlink(lock).rsplit("-", 1)[1])
+            os.kill(pid, 0)
+            probs.append(f"the agent's browser is in use by another session (profile lock). Close that browser "
+                         f"window or session first ({sub}, pid {pid}).")
+        except PermissionError:
+            probs.append(f"the agent's browser is in use by another session (profile lock) ({sub}).")
+        except (ValueError, IndexError, OSError):
+            ok.append(f"browser {sub}: stale lock, removed on next start")
 
 
 # ------------------------------------------------------------------ link
