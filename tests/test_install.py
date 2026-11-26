@@ -160,6 +160,18 @@ class InstallTest(unittest.TestCase):
         self.assertEqual((cfg["browser"]["pos_executable"], cfg["browser"]["backoffice_executable"]), (str(old), str(old)))
         self.assertIn("keeping", " ".join(msgs))
 
+    def test_download_runs_under_npx_node(self):  # npx is `#!/usr/bin/env node`: an older node first on PATH breaks it
+        import ob_browser
+        cfg = {"browser": {"npx": "/nvm/v24/bin/npx", "pos": {"choice": "old"}}}
+        paths = []
+
+        def run(cmd, *a, **kw):
+            paths.append(kw.get("env", {}).get("PATH", ""))
+            return subprocess.CompletedProcess(cmd, 1, "")
+        with mock.patch.object(subprocess, "run", run), mock.patch.dict(os.environ, {"PATH": "/nvm/v18/bin:/usr/bin"}):
+            ob_browser.install_browsers(cfg)
+        self.assertTrue(paths and all(p.startswith("/nvm/v24/bin:") for p in paths), paths)
+
     def test_download_failure_leaves_pos_out(self):
         import ob_browser
         cfg = {"browser": {"npx": "/fake/npx", "pos": {"choice": "old"}, "pos_executable": "/stale"}}

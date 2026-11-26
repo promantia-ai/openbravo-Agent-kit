@@ -125,6 +125,11 @@ def server_entry(cfg, kind, npx, kit):
     return {"command": npx, "args": args, "env": {"PATH": f"{Path(npx).parent}:/usr/local/bin:/usr/bin:/bin"}}
 
 
+def npx_env(npx):
+    """npx is `#!/usr/bin/env node`: put its own node first, or an older node earlier on PATH runs it."""
+    return {**os.environ, "PATH": f"{Path(npx).parent}{os.pathsep}{os.environ.get('PATH', '')}"}
+
+
 def browser_install_cmd(kind, npx):
     return [npx, "-y", f"playwright@{OLD_PLAYWRIGHT if kind == 'pos' else MCP_PLAYWRIGHT}", "install", "chromium"]
 
@@ -137,7 +142,8 @@ def browser_dry_run_cmd(kind, npx):
 def _chrome_path(kind, npx):
     """The Chromium executable `playwright install chromium` put in place, found from the dry-run's install locations."""
     try:
-        out = subprocess.run(browser_dry_run_cmd(kind, npx), capture_output=True, text=True, timeout=120).stdout
+        out = subprocess.run(browser_dry_run_cmd(kind, npx), capture_output=True, text=True, timeout=120,
+                             env=npx_env(npx)).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     for loc in re.findall(r"Install location:\s*(\S+)", out):
@@ -159,7 +165,7 @@ def install_browsers(cfg):
         if kind == "pos" and (b.get("pos") or {}).get("choice") != "old":
             continue
         try:
-            ok = subprocess.run(browser_install_cmd(kind, npx), timeout=1800).returncode == 0
+            ok = subprocess.run(browser_install_cmd(kind, npx), timeout=1800, env=npx_env(npx)).returncode == 0
         except (OSError, subprocess.SubprocessError):
             ok = False
         path = ok and _chrome_path(kind, npx)
