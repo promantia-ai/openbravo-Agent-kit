@@ -390,13 +390,14 @@ class SetupTest(unittest.TestCase):
         home = self.t / "home"
         pkg = home / ".npm/_npx/abc/node_modules/@playwright/mcp/package.json"
         pkg.parent.mkdir(parents=True)
-        pkg.write_text('{"vers')  # interrupted download
-        (self.ob / ".mcp.json").write_text("[]")
         self.cfg["browser"]["npx"] = str(self.t / "no/npx")
-        with mock.patch.dict(os.environ, {"HOME": str(home), "PATH": "/nonexistent"}):
-            out = self.doctor("claude")
-        self.assertIn("first browser start downloads @playwright/mcp@", out)
-        self.assertIn("node not found", out)
+        for text, mcp in (('{"vers', "[]"), ("[]", '{"mcpServers": 5}'), ("null", "[]"), ('"x"', "[]")):
+            pkg.write_text(text)  # interrupted download, or JSON that is not an object
+            (self.ob / ".mcp.json").write_text(mcp)
+            with mock.patch.dict(os.environ, {"HOME": str(home), "PATH": "/nonexistent"}):
+                out = self.doctor("claude")
+            self.assertIn("first browser start downloads @playwright/mcp@", out, text)
+            self.assertIn("node not found", out)
 
     def test_doctor_browser_off_line(self):
         self.assertIn("browser: off (install.py --browser to add)", self.doctor("claude"))

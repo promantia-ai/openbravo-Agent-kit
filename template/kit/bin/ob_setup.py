@@ -363,15 +363,16 @@ def browser_checks(cfg, ok, probs):
             ok.append(f"{kind} Chromium build present: {exe}")
         else:
             probs.append(f"{kind} Chromium build missing ({exe or 'not recorded'}): {install}")
-    cached = any(guard_bash.load_json(f, {}).get("version") == ob_browser.MCP_VERSION
-                 for f in Path.home().glob(".npm/_npx/*/node_modules/@playwright/mcp/package.json"))
+    pkgs = [guard_bash.load_json(f, {}) for f in Path.home().glob(".npm/_npx/*/node_modules/@playwright/mcp/package.json")]
+    cached = any(isinstance(d, dict) and d.get("version") == ob_browser.MCP_VERSION for d in pkgs)
     if not cached:
         ok.append(f"first browser start downloads @playwright/mcp@{ob_browser.MCP_VERSION}")
     want = ob_agents.browser_servers(cfg)
     for agent in cfg.get("agents") or []:
         if agent == "claude":
             mcp = guard_bash.load_json(ws / ".mcp.json", {})
-            have = (mcp.get("mcpServers") if isinstance(mcp, dict) else None) or {}
+            have = mcp.get("mcpServers") if isinstance(mcp, dict) else None
+            have = have if isinstance(have, dict) else {}
         elif agent == "codex" and b.get("codex_unguarded"):
             try:
                 have = {n: 1 for n in want if f"[mcp_servers.{n}]" in (ws / ".codex/config.toml").read_text()}
