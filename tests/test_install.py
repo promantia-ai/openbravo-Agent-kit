@@ -125,6 +125,40 @@ class InstallTest(unittest.TestCase):
     def test_allow_unguarded_sets_codex_unguarded(self):
         self.run_main("--browser", "--agent", "codex", "--allow-unguarded")
         self.assertTrue(self.cfg()["browser"]["codex_unguarded"])
+        self.run_main("--browser", "--agent", "codex")  # a rerun without the flag turns it off
+        self.assertFalse(self.cfg()["browser"]["codex_unguarded"])
+        self.run_main("--browser", "--agent", "codex", "--allow-unguarded")
+        self.run_main("--no-browser", "--agent", "codex")  # also with the browser off
+        self.assertFalse(self.cfg()["browser"]["codex_unguarded"])
+
+    def test_help_says_allow_unguarded_covers_codex_browser(self):
+        r = subprocess.run([sys.executable, str(ROOT / "install.py"), "--help"], capture_output=True, text=True)
+        self.assertIn("Codex's browser", " ".join(r.stdout.split()))
+
+    def test_browser_paths_point_into_the_instance(self):
+        src = self.t / "src/kit"  # a kit checkout whose template/kit holds a browser folder (cookies, snapshots)
+        shutil.copytree(install.KIT_SRC, src, ignore=shutil.ignore_patterns("__pycache__"))
+        (src / "browser/profile").mkdir(parents=True)
+        (src / "browser/profile/Cookies").write_text("session=1")
+        with mock.patch.object(install, "KIT_SRC", src):
+            self.run_main("--browser", "--agent", "claude")
+        kit = self.ob.resolve() / ".openbravo-kit"
+        self.assertFalse((kit / "browser/profile/Cookies").exists())
+        args = json.loads((self.ob / ".mcp.json").read_text())["mcpServers"]["ob-browser"]["args"]
+        for flag in ("--user-data-dir", "--output-dir"):
+            self.assertTrue(args[args.index(flag) + 1].startswith(str(kit / "browser") + "/"), args)
+        self.assertFalse((ROOT / "template/kit/browser").exists())
+
+    def test_failed_download_keeps_working_browser(self):  # a rerun without network must not remove it
+        import ob_browser
+        old = self.t / "chrome-old"
+        old.write_text("")
+        cfg = {"browser": {"npx": "/fake/npx", "pos": {"choice": "old"}, "pos_executable": str(old),
+                           "backoffice_executable": str(old)}}
+        with mock.patch.object(subprocess, "run", lambda cmd, *a, **kw: subprocess.CompletedProcess(cmd, 1, "")):
+            msgs = ob_browser.install_browsers(cfg)
+        self.assertEqual((cfg["browser"]["pos_executable"], cfg["browser"]["backoffice_executable"]), (str(old), str(old)))
+        self.assertIn("keeping", " ".join(msgs))
 
     def test_download_failure_leaves_pos_out(self):
         import ob_browser

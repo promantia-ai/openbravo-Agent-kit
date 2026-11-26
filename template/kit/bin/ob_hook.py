@@ -363,7 +363,8 @@ def claude_render(v: Verdict, ev: Event) -> tuple[str, int]:
         if ev.kind == "session" and v.message:
             out["systemMessage"] = v.message  # the user sees the reminder too, not only the model
         return (json.dumps(out) if out else ""), 0
-    if v.decision == "ask" or (ev.kind == "shell" and v.decision == "deny"):
+    # browser: a deny must exit 0 too, the wrapper's `|| echo ask` takes any other exit for a crash
+    if v.decision == "ask" or (ev.kind in ("shell", "browser") and v.decision == "deny"):
         return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": v.decision,
                                                   "permissionDecisionReason": v.reason}}), 0
     if v.decision == "deny":

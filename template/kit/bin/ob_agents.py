@@ -66,9 +66,9 @@ class Shared:
     idle: bool = False  # nothing to write now: only touched when an earlier install recorded entries in it
 
 
-ASK_KIT_MISSING = ('echo "{\\"hookSpecificOutput\\": {\\"hookEventName\\": \\"PreToolUse\\", \\"permissionDecision\\": '
-                   '\\"ask\\", \\"permissionDecisionReason\\": \\"the kit is missing, so the browser guard cannot run: '
-                   'ask the developer\\"}}";')
+_ASK = ('echo "{\\"hookSpecificOutput\\": {\\"hookEventName\\": \\"PreToolUse\\", \\"permissionDecision\\": '
+        '\\"ask\\", \\"permissionDecisionReason\\": \\"the kit WHY, so the browser guard cannot run: ask the developer\\"}}";')
+ASK_KIT_MISSING, ASK_HOOK_CRASHED = _ASK.replace("WHY", "is missing"), _ASK.replace("WHY", "hook crashed")
 
 
 def hook_command(agent, event, kit=f"$CLAUDE_PROJECT_DIR/{KIT}", ask=False):
@@ -76,7 +76,10 @@ def hook_command(agent, event, kit=f"$CLAUDE_PROJECT_DIR/{KIT}", ask=False):
     if re.search(r"[\"'`\\]|\$(?!CLAUDE_PROJECT_DIR/)", kit):
         raise ValueError(f"unsupported character in the instance path: {kit}")
     hook = f"{kit}/bin/ob_hook.py"
-    tail = f" {ASK_KIT_MISSING}" if ask and event == "pre" else ""  # allow-listed browser calls must not pass unguarded
+    if ask and event == "pre":  # allow-listed browser calls must not pass unguarded: a missing kit or a crash asks
+        return (f"sh -c 'if [ -f \"{hook}\" ]; then python3 \"{hook}\" {agent} {event} || {ASK_HOOK_CRASHED} "
+                f"else {ASK_KIT_MISSING} fi; exit 0'")
+    tail = ""
     if agent == "antigravity":  # an empty PreToolUse reply denies there: answer "ask" when the kit is gone
         tail = ' echo "{\\"decision\\": \\"ask\\"}";' if event == "pre" else ' echo "{}";'
     return f"sh -c '[ -f \"{hook}\" ] && exec python3 \"{hook}\" {agent} {event};{tail} exit 0'"
@@ -251,20 +254,21 @@ def browser_on(cfg):
     return bool((cfg.get("browser") or {}).get("enabled"))
 
 
-def browser_servers(cfg) -> dict:
-    """name -> MCP server entry; {} unless the browser is on. The POS one only for the old Chromium."""
-    b = cfg.get("browser") or {}
+def browser_servers(ws, cfg) -> dict:
+    """name -> MCP server entry; {} unless the browser is on. The POS one only for the old Chromium. Profiles and
+    snapshots live in the instance's kit dir (install.py runs this from the kit source)."""
+    b, kit = cfg.get("browser") or {}, Path(ws) / KIT
     if not b.get("enabled") or not b.get("npx"):
         return {}
-    out = {"ob-browser": ob_browser.server_entry(cfg, "backoffice", b["npx"])}
+    out = {"ob-browser": ob_browser.server_entry(cfg, "backoffice", b["npx"], kit)}
     if (b.get("pos") or {}).get("choice") == "old" and b.get("pos_executable"):
-        out["ob-pos-browser"] = ob_browser.server_entry(cfg, "pos", b["npx"])
+        out["ob-pos-browser"] = ob_browser.server_entry(cfg, "pos", b["npx"], kit)
     return out
 
 
 def claude_mcp(ws, cfg):
     """.mcp.json: the kit's browser servers (recorded by name) beside the developer's own."""
-    want = browser_servers(cfg)
+    want = browser_servers(ws, cfg)
 
     def edit(text, rec, want):
         s = _json(text)
@@ -302,7 +306,7 @@ def claude_settings(ws, cfg):
         set_list(perms.setdefault("additionalDirectories", []), claude_dirs(ws, cfg) if add else [],
                  rec.setdefault("additionalDirectories", []), adopt)
         if on or "enabledMcpjsonServers" in rec:  # untouched (and unrecorded) while the browser was never on
-            set_list(s.setdefault("enabledMcpjsonServers", []), list(browser_servers(cfg)) if add else [],
+            set_list(s.setdefault("enabledMcpjsonServers", []), list(browser_servers(ws, cfg)) if add else [],
                      rec.setdefault("enabledMcpjsonServers", []), adopt)
         set_hooks(s.setdefault("hooks", {}), want if add else {})
         for keys in (("permissions", "allow"), ("permissions", "additionalDirectories"), ("hooks",),
@@ -312,7 +316,7 @@ def claude_settings(ws, cfg):
 
     return Shared(".claude/settings.local.json", True, edit, lambda text, rec: edit(text, rec, add=False),
                   _dump({"permissions": {"allow": allow}, "hooks": want,
-                                                         **({"enabledMcpjsonServers": list(browser_servers(cfg))} if on else {})}))
+                                                         **({"enabledMcpjsonServers": list(browser_servers(ws, cfg))} if on else {})}))
 
 
 def claude_imports(ws):
@@ -375,7 +379,7 @@ def codex_block(ws, cfg):
     roots = ", ".join(json.dumps(r) for r in writable_roots(ws, cfg))
     tables = ""
     if (cfg.get("browser") or {}).get("codex_unguarded"):  # unproven guard on Codex: only on --allow-unguarded
-        for n, e in browser_servers(cfg).items():
+        for n, e in browser_servers(ws, cfg).items():
             tables += (f"\n[mcp_servers.{n}]\ncommand = {json.dumps(e['command'])}\nargs = {json.dumps(e['args'])}\n"
                        f"env = {{ PATH = {json.dumps(e['env']['PATH'])} }}\n"
                        'env_vars = ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"]\n')

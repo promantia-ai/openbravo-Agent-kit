@@ -445,15 +445,15 @@ class AgentsTest(unittest.TestCase):
 
     def test_pos_server_only_when_old(self):
         self.browser(pos={"choice": "current"})
-        self.assertEqual(list(ob_agents.browser_servers(self.cfg)), ["ob-browser"])
+        self.assertEqual(list(ob_agents.browser_servers(self.ws, self.cfg)), ["ob-browser"])
         self.browser(pos={"choice": "none"})
-        self.assertEqual(list(ob_agents.browser_servers(self.cfg)), ["ob-browser"])
+        self.assertEqual(list(ob_agents.browser_servers(self.ws, self.cfg)), ["ob-browser"])
         self.browser(pos_executable="")
-        self.assertEqual(list(ob_agents.browser_servers(self.cfg)), ["ob-browser"])
+        self.assertEqual(list(ob_agents.browser_servers(self.ws, self.cfg)), ["ob-browser"])
         self.browser()
-        self.assertEqual(list(ob_agents.browser_servers(self.cfg)), ["ob-browser", "ob-pos-browser"])
+        self.assertEqual(list(ob_agents.browser_servers(self.ws, self.cfg)), ["ob-browser", "ob-pos-browser"])
         self.cfg["browser"]["enabled"] = False
-        self.assertEqual(ob_agents.browser_servers(self.cfg), {})
+        self.assertEqual(ob_agents.browser_servers(self.ws, self.cfg), {})
 
     def test_disable_removes_kit_entries_only(self):
         self.browser()
@@ -595,6 +595,7 @@ class AgentsTest(unittest.TestCase):
         self.assertIn("[mcp_servers.ob-pos-browser]", t)
         self.assertIn('env_vars = ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"]', t)
         self.assertIn('PATH = "/opt/node/bin:', t)
+        self.assertIn(json.dumps(str(self.ws.resolve() / ".openbravo-kit/browser/out-ob-browser")), t)  # the instance's
         self.assertEqual(t.count("# >>> openbravo-kit"), 1)
         self.install("codex")  # a second install: the block is replaced, not repeated, and no conflict with itself
         self.assertEqual(self.read(".codex/config.toml"), t)

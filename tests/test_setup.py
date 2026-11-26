@@ -371,6 +371,28 @@ class SetupTest(unittest.TestCase):
         self.assertIn("ob_setup.py browser install", probs)
         self.assertIn("POS", probs)
 
+    def test_doctor_missing_backoffice_is_a_note(self):  # install falls back to the system Chrome
+        self.browser_cfg(backoffice_executable="")
+        ok, probs = self.doctor("claude").split("Problems")[0], self.doctor("claude").split("Problems")[-1]
+        self.assertIn("system Chrome", ok)
+        self.assertNotIn("backoffice Chromium", probs)
+
+    def test_doctor_antigravity_browser_line(self):
+        self.browser_cfg()
+        self.assertIn("antigravity: no browser (its MCP config is global only)", self.doctor("antigravity"))
+
+    def test_browser_install_refreshes_agent_files(self):
+        from unittest import mock
+        self.browser_cfg()
+        self.install("claude")
+        with mock.patch.object(ob_setup.ob_browser, "install_browsers", return_value=[]), \
+                mock.patch.object(ob_setup.ob_agents, "refresh", return_value=[]) as refresh:
+            rc, out = quiet(ob_setup.cmd_browser, self.cfg, Namespace(action="install"))
+        self.assertEqual(rc, 0)
+        refresh.assert_called_once()
+        self.assertEqual(Path(refresh.call_args.args[0]).resolve(), self.ob.resolve())
+        self.assertNotIn("rerun install.py", out)
+
     def test_doctor_profile_lock_message(self):
         self.browser_cfg()
         prof = self.out / "browser/profile"

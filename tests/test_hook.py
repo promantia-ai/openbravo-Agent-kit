@@ -798,6 +798,29 @@ class BrowserHookTest(unittest.TestCase):
             with self.subTest(f=f):
                 self.assertEqual(self.edit(self.ob / f, "Write")[0], 2)
 
+    def test_wrapper_asks_when_the_hook_crashes(self):  # a crash exits 1: Claude would run the pre-approved call
+        import shutil
+        import subprocess
+        import ob_agents
+        shutil.copytree(test_instance.BIN, self.kit / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        cmd = ob_agents.hook_command("claude", "pre", ask=True)
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=str(self.ob))
+        run = lambda d: subprocess.run(["sh", "-c", cmd], input=json.dumps(d), capture_output=True, text=True, env=env)
+        r = run(self.bp("pre-mcp-browser_navigate", url="https://erp.example.com/myctx/"))  # a working guard's deny
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+        (self.kit / "bin/guard_bash.py").write_text("this is not python(\n")  # half-copied kit: import fails
+        for name in ("pre-mcp-browser_type", "pre-mcp-browser_navigate"):
+            with self.subTest(name=name):
+                r = run(self.bp(name))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"], "ask")
+
+    def test_browser_deny_is_json(self):  # exit 2 would trip the wrapper's crash fallback (ask)
+        code, out, _ = self.pre("pre-mcp-browser_navigate", url="https://erp.example.com/myctx/")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
     def test_browser_call_outside_instance_asks(self):
         d = self.bp("pre-mcp-browser_type")
         d["cwd"] = str(self.t / "elsewhere")

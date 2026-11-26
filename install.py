@@ -9,7 +9,8 @@
 --agent: the agents this instance is set up for (repeat for several). Agents newly listed are added; recorded agents not
 listed are removed after a confirmation listing what goes (--yes skips it). No --agent keeps the recorded set; a first
 install asks in a terminal (claude without one). --allow-unguarded installs an agent whose hook file cannot be written
-(tracked in git, or a conflicting Codex table) without its guards.
+(tracked in git, or a conflicting Codex table) without its guards, and also runs Codex's browser without the kit's
+guard (on every rerun without the flag, Codex's browser is removed again).
 
 --server-mode: who runs Tomcat. standalone = the agent builds, starts and restarts it (no Eclipse needed); eclipse =
 Eclipse's server runs it and the agent never starts/stops it. Asked interactively when not given; change later with
@@ -237,10 +238,10 @@ def setup_browser(cfg, a, desired):
         print("Browser skipped: install node 20+ (npx) and rerun with --browser.")
     b["enabled"] = want
     b["npx"] = npx
+    b["codex_unguarded"] = bool(a.allow_unguarded and "codex" in desired)  # only while the flag is given
     if not want:
         return
-    if a.allow_unguarded and "codex" in desired:
-        b["codex_unguarded"] = True
+    if b["codex_unguarded"]:
         print("Codex's browser runs without the kit's guard (--allow-unguarded).")
     print("\n".join(ob_browser.install_browsers(cfg)))
 
@@ -262,7 +263,8 @@ def main():
     ap.add_argument("--browser", action="store_true", help="set up a Playwright browser for the agent")
     ap.add_argument("--no-browser", action="store_true", help="no browser for the agent")
     ap.add_argument("--allow-unguarded", action="store_true",
-                    help="install an agent even when its safety hooks cannot be written")
+                    help="install an agent even when its safety hooks cannot be written; also runs Codex's browser "
+                         "without the kit's guard")
     a = ap.parse_args()
     ws = Path(a.workspace).resolve()
     if not ws.is_dir():
@@ -302,7 +304,8 @@ def main():
         print("Migrated the v2 install: .claude/openbravo -> .openbravo-kit.")
     for base, dest in ((KIT_SRC, kit), (ROOT_SRC / "agents", kit / "agents")):  # agents/: helper prompts any agent can follow itself
         for src in base.rglob("*"):
-            if src.is_file() and "__pycache__" not in src.parts:
+            # browser/: profiles and snapshots of a browser run from the source checkout, never copied into an instance
+            if src.is_file() and "__pycache__" not in src.parts and src.relative_to(base).parts[0] != "browser":
                 out = dest / src.relative_to(base)
                 out.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, out)

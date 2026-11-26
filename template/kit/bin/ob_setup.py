@@ -338,7 +338,8 @@ def browser_checks(cfg, ok, probs):
     if not b.get("enabled"):
         ok.append("browser: off (install.py --browser to add)")
         return
-    ws = Path(ob_deploy.HERE).parent.resolve()
+    kit = Path(ob_deploy.HERE).resolve()
+    ws = kit.parent
     install = "python3 .openbravo-kit/bin/ob_setup.py browser install"
     npx = b.get("npx") or ob_browser.find_npx()
     node = str(Path(npx).with_name("node")) if npx else ""
@@ -361,14 +362,19 @@ def browser_checks(cfg, ok, probs):
     for kind, exe in need:
         if exe and os.access(exe, os.X_OK) and Path(exe).is_file():
             ok.append(f"{kind} Chromium build present: {exe}")
+        elif kind == "backoffice":  # install falls back to the system Chrome channel (no --executable-path)
+            ok.append(f"backoffice browser: the system Chrome (Chromium build {exe or 'not recorded'}; {install} adds it)")
         else:
             probs.append(f"{kind} Chromium build missing ({exe or 'not recorded'}): {install}")
     pkgs = [guard_bash.load_json(f, {}) for f in Path.home().glob(".npm/_npx/*/node_modules/@playwright/mcp/package.json")]
     cached = any(isinstance(d, dict) and d.get("version") == ob_browser.MCP_VERSION for d in pkgs)
     if not cached:
         ok.append(f"first browser start downloads @playwright/mcp@{ob_browser.MCP_VERSION}")
-    want = ob_agents.browser_servers(cfg)
+    want = ob_agents.browser_servers(ws, cfg)
     for agent in cfg.get("agents") or []:
+        if agent == "antigravity":
+            ok.append("antigravity: no browser (its MCP config is global only)")
+            continue
         if agent == "claude":
             mcp = guard_bash.load_json(ws / ".mcp.json", {})
             have = mcp.get("mcpServers") if isinstance(mcp, dict) else None
@@ -385,7 +391,6 @@ def browser_checks(cfg, ok, probs):
             probs.append(f"{agent}: browser server entries missing ({', '.join(gone)}). Rerun install.py --browser.")
         else:
             ok.append(f"{agent}: browser entries in place")
-    kit = Path(ob_deploy.HERE)
     for sub in ("profile", "pos-profile") if pos.get("choice") == "old" else ("profile",):
         prof = kit / "browser" / sub
         if not prof.is_dir():
@@ -982,7 +987,6 @@ def print_steps(steps):
 
 
 def cmd_browser(cfg, a):
-    import ob_browser
     b = cfg.setdefault("browser", {})
     if a.action == "login-done":
         b["login_done"] = True
@@ -990,8 +994,15 @@ def cmd_browser(cfg, a):
         if not b.get("enabled") or not b.get("npx"):
             print("The browser is off: the developer runs install.py with --browser.")
             return 1
-        print("\n".join(ob_browser.install_browsers(cfg)) or "Browsers installed; rerun install.py to refresh the agent files.")
+        print("\n".join(ob_browser.install_browsers(cfg)) or "Browsers installed.")
     (ob_deploy.HERE / "config.json").write_text(json.dumps(cfg, indent=2))
+    ws = Path(ob_deploy.HERE).parent
+    if a.action != "login-done" and (ws / ob_agents.MANIFEST).is_file():  # the servers' --executable-path follows
+        try:
+            for msg in ob_agents.refresh(ws, cfg):
+                print(msg)
+        except PermissionError:
+            print("rerun install.py from your terminal to update Codex's files")
     return 0
 
 

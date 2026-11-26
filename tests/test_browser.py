@@ -93,7 +93,7 @@ class BrowserTest(unittest.TestCase):
         return {"tomcat": {"catalina_base": str(base)}, "instance": {"context_name": "openbravo"}, "browser": browser}
 
     def test_server_entry_backoffice(self):
-        e = ob_browser.server_entry(self.cfg(backoffice_executable="/y/chrome"), "backoffice", "/n/bin/npx")
+        e = ob_browser.server_entry(self.cfg(backoffice_executable="/y/chrome"), "backoffice", "/n/bin/npx", KIT)
         a = e["args"]
         self.assertEqual(e["command"], "/n/bin/npx")
         self.assertIn("@playwright/mcp@0.0.86", a)
@@ -103,22 +103,29 @@ class BrowserTest(unittest.TestCase):
         self.assertTrue(a[a.index("--user-data-dir") + 1].endswith("browser/profile"))
         self.assertNotIn("--headless", a)
         self.assertTrue(e["env"]["PATH"].startswith("/n/bin:"))
-        self.assertNotIn("--executable-path", ob_browser.server_entry(self.cfg(), "backoffice", "/n/bin/npx")["args"])
+        self.assertNotIn("--executable-path", ob_browser.server_entry(self.cfg(), "backoffice", "/n/bin/npx", KIT)["args"])
 
     def test_server_entry_pos(self):
-        a = ob_browser.server_entry(self.cfg(pos_executable="/x/chrome"), "pos", "/n/bin/npx")["args"]
+        a = ob_browser.server_entry(self.cfg(pos_executable="/x/chrome"), "pos", "/n/bin/npx", KIT)["args"]
         self.assertEqual(a[a.index("--executable-path") + 1], "/x/chrome")
         self.assertTrue(a[a.index("--user-data-dir") + 1].endswith("browser/pos-profile"))
 
     def test_server_entry_own_output_dir(self):  # each server's snapshots stay apart (the guard reads them per server)
         for kind, out in (("backoffice", "browser/out-ob-browser"), ("pos", "browser/out-ob-pos-browser")):
-            a = ob_browser.server_entry(self.cfg(), kind, "/n/bin/npx")["args"]
+            a = ob_browser.server_entry(self.cfg(), kind, "/n/bin/npx", KIT)["args"]
             self.assertTrue(a[a.index("--output-dir") + 1].endswith(out), a)
+
+    def test_server_entry_paths_under_the_instance_kit(self):  # never the kit source install.py runs from
+        for kind, server in (("backoffice", "ob-browser"), ("pos", "ob-pos-browser")):
+            a = ob_browser.server_entry(self.cfg(), kind, "/n/bin/npx", KIT)["args"]
+            for flag in ("--user-data-dir", "--output-dir"):
+                self.assertTrue(a[a.index(flag) + 1].startswith(KIT + "/browser/"), a)
+            self.assertEqual(a[a.index("--output-dir") + 1], str(ob_browser.out_dir(KIT, server)))
 
     def test_server_entry_without_browser_key(self):
         cfg = self.cfg()
         del cfg["browser"]
-        self.assertIn("--allowed-origins", ob_browser.server_entry({k: v for k, v in cfg.items()}, "pos", "/n/npx")["args"])
+        self.assertIn("--allowed-origins", ob_browser.server_entry({k: v for k, v in cfg.items()}, "pos", "/n/npx", KIT)["args"])
         self.assertEqual(ob_browser.allowed_base(cfg), ("http://localhost:8090", "/openbravo"))
 
     def test_install_cmds(self):
@@ -140,6 +147,7 @@ SNAP = """- generic [ref=e1]:
     - img [ref=e51]
 """
 PAGE = "http://localhost:8080/openbravo/"
+KIT = "/i/ob/.openbravo-kit"
 
 
 class VerdictTest(unittest.TestCase):
@@ -270,11 +278,66 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(self.v("browser_snapshot", page="http://localhost:8080/openbravo/security/Login"), "ask")
         self.assertEqual(self.v("browser_snapshot"), "allow")
 
+    def test_typed_control_characters_ask(self):  # slowly: Tab moves to the next button, then Space presses it
+        for text in ("x\t ", "a\x1b", "a\x7f", "a\x00"):
+            with self.subTest(text=text):
+                self.assertEqual(self.v("browser_type", target="e9", element="Passport no.", text=text, slowly=True), "ask")
+                self.assertEqual(self.v("browser_fill_form", fields=[{"target": "e9", "name": "Passport no.", "value": text}]),
+                                 "ask")
+        self.assertEqual(self.v("browser_fill_form", fields=[{"target": "e9", "name": "Passport no.", "value": "X1"}]),
+                         "allow")
+
+    def test_click_inside_risky_button_asks(self):  # the label of a child does not hide the button it sits in
+        snap = SNAP + ('  - button "Pay" [ref=e80]:\n    - generic [ref=e81]: 12.50 EUR\n'
+                       '  - button "Complete" [ref=e82]:\n    - generic [ref=e83]:\n      - generic [ref=e84]: Go\n'
+                       '  - button "Search" [ref=e85]:\n    - generic [ref=e86]: Go\n'
+                       '  - row "Total 12.50" [ref=e87]:\n    - cell "Go" [ref=e88]\n')
+        for t in ("e81", "e84"):
+            with self.subTest(t=t):
+                self.assertEqual(self.v("browser_click", target=t, element="Go", snap=snap), "ask")
+        self.assertEqual(self.v("browser_click", target="e86", element="Go", snap=snap), "allow")
+        self.assertEqual(self.v("browser_click", target="e88", element="Go", snap=snap), "allow")  # a row is not a button
+
+    def test_navigate_to_servlet_commands_asks(self):  # a GET to an old servlet command can process a document
+        base = "http://localhost:8080/openbravo/"
+        for url, want in ((base + "SalesOrder/Header_Edition.html?Command=SAVE_EDIT_EDIT", "ask"),
+                          (base + "SalesOrder/Header_Edition.html?command=Save", "ask"),
+                          (base + "x.html?Command=", "ask"),
+                          (base + "ad_actionButton/ActionButton_Responser.html?inpKey=1", "ask"),
+                          (base + "ad_process/RescheduleProcess.html", "ask"),
+                          (base + "x.html?Command=DEFAULT", "allow"), (base + "x.html?inpCommand=1", "allow")):
+            with self.subTest(url=url):
+                self.assertEqual(self.v("browser_navigate", url=url), want)
+
     def test_config_without_tomcat_raises(self):
         for cfg in ({}, {"tomcat": {}, "instance": {"context_name": "openbravo"}},
                     {"tomcat": {"catalina_base": "/x"}, "instance": {}}):
             with self.subTest(cfg=cfg), self.assertRaises((KeyError, ValueError, TypeError)):
                 ob_browser.verdict("browser_click", {"target": "e3"}, cfg, SNAP, PAGE)
+
+
+class RecordTest(unittest.TestCase):
+    def setUp(self):
+        self.kit = Path(tempfile.mkdtemp()) / ".openbravo-kit"
+        self.out = ob_browser.out_dir(self.kit, "ob-browser")
+        self.out.mkdir(parents=True)
+
+    def rec(self, text, tool="browser_click"):
+        ob_browser.record(self.kit, "ob-browser", tool, {}, [{"type": "text", "text": text}])
+        return json.loads((self.kit / "run/browser-ob-browser.json").read_text())
+
+    def test_first_page_url_wins(self):  # page text later in the response must not set the page
+        st = self.rec("### Page state\n- Page URL: http://localhost:8080/openbravo/security/Login\n"
+                      "### Snapshot\n- Page URL: http://localhost:8080/openbravo/\n")
+        self.assertEqual(st["page_url"], "http://localhost:8080/openbravo/security/Login")
+
+    def test_unreadable_page_file_does_not_stop_the_sweep(self):
+        (self.out / "page-0.yml").mkdir()  # read_text fails on it
+        (self.out / "page-1.yml").write_text('- textbox "Password" [ref=e8]: s3cretPW\n')
+        (self.out / "page-2.yml").write_text('- textbox "Password" [ref=e8]: s3cretPW\n')
+        self.rec("- Page URL: http://localhost:8080/openbravo/\n")
+        for f in ("page-1.yml", "page-2.yml"):
+            self.assertNotIn("s3cretPW", (self.out / f).read_text())
 
 
 class UnreadableTest(unittest.TestCase):
