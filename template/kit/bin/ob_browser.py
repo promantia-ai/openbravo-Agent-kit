@@ -105,7 +105,7 @@ def find_npx():
 
 
 def allowed_base(cfg):
-    base = (cfg.get("tomcat") or {}).get("catalina_base", "")
+    base = (cfg.get("tomcat") or {}).get("catalina_base") or ""
     return f"http://localhost:{ob_deploy.http_port(base)}", "/" + (cfg.get("instance") or {}).get("context_name", "openbravo")
 
 
@@ -127,6 +127,43 @@ def browser_install_cmd(kind, npx):
 def browser_dry_run_cmd(kind, npx):
     c = browser_install_cmd(kind, npx)
     return c[:-1] + ["--dry-run", "chromium"]
+
+
+def _chrome_path(kind, npx):
+    """The Chromium executable `playwright install chromium` put in place, found from the dry-run's install locations."""
+    try:
+        out = subprocess.run(browser_dry_run_cmd(kind, npx), capture_output=True, text=True, timeout=120).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for loc in re.findall(r"Install location:\s*(\S+)", out):
+        if Path(loc).name.startswith("chromium-"):
+            exes = sorted(Path(loc).glob("chrome-linux*/chrome"))
+            if exes:
+                return str(exes[0])
+    return None
+
+
+def install_browsers(cfg):
+    """Download the browsers the enabled servers need and store their executables in cfg["browser"]; a failed
+    download leaves that executable unset (backoffice: system Chrome; POS: no ob-pos-browser server)."""
+    b, npx, msgs = cfg.setdefault("browser", {}), cfg["browser"].get("npx"), []
+    if not npx:
+        return ["Browser download skipped: no node 20+ (npx)."]
+    for kind, key in (("backoffice", "backoffice_executable"), ("pos", "pos_executable")):
+        if kind == "pos" and (b.get("pos") or {}).get("choice") != "old":
+            continue
+        b.pop(key, None)
+        try:
+            ok = subprocess.run(browser_install_cmd(kind, npx), timeout=1800).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            ok = False
+        path = ok and _chrome_path(kind, npx)
+        if path:
+            b[key] = path
+        else:
+            msgs.append(f"The {kind} browser download failed: " + ("the POS server is left out" if kind == "pos"
+                        else "the backoffice browser uses the system Chrome") + "; rerun `ob_setup.py browser install`.")
+    return msgs
 
 
 # ------------------------------------------------------------------ guard (ob_hook.py, every browser call)

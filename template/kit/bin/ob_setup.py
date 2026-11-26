@@ -906,6 +906,20 @@ def print_steps(steps):
         print(f"  {i}. {s}")
 
 
+def cmd_browser(cfg, a):
+    import ob_browser
+    b = cfg.setdefault("browser", {})
+    if a.action == "login-done":
+        b["login_done"] = True
+    else:
+        if not b.get("enabled") or not b.get("npx"):
+            print("The browser is off: the developer runs install.py with --browser.")
+            return 1
+        print("\n".join(ob_browser.install_browsers(cfg)) or "Browsers installed; rerun install.py to refresh the agent files.")
+    (ob_deploy.HERE / "config.json").write_text(json.dumps(cfg, indent=2))
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -932,6 +946,8 @@ def main(argv=None):
     p.add_argument("--apply", action="store_true")
     p = sub.add_parser("pgpass")
     p.add_argument("--apply", action="store_true")
+    p = sub.add_parser("browser")
+    p.add_argument("action", choices=("install", "login-done"))
     p = sub.add_parser("commands")
     p.add_argument("--dump")
     a = ap.parse_args(argv)
@@ -939,6 +955,8 @@ def main(argv=None):
     if not cfg.get("openbravo_root"):
         print("No openbravo_root in .openbravo-kit/config.json; run install.py or ob_scan.py --openbravo <dir> first (adding an Openbravo root, custom root or other folder needs the developer at a real terminal: show the line and let them run it).")
         return 2
+    if a.cmd == "browser":
+        return cmd_browser(cfg, a)
     if a.cmd == "profile":
         return (cmd_profile_export if a.action == "export" else cmd_profile_apply)(cfg, a)
     return {"check": cmd_check, "link": cmd_link, "export": cmd_export, "properties": cmd_properties,

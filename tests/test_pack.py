@@ -106,7 +106,7 @@ class PackTest(unittest.TestCase):
 
     def test_install_is_idempotent(self):
         for _ in range(2):
-            subprocess.run([sys.executable, str(ROOT / "install.py"), str(self.custom), "--openbravo", str(self.ob)],
+            subprocess.run([sys.executable, str(ROOT / "install.py"), str(self.custom), "--openbravo", str(self.ob), "--no-browser"],
                            check=True, capture_output=True, env=dict(os.environ, HOME=str(self.tmp / "home")))
         s = json.loads((self.custom / ".claude/settings.local.json").read_text())
         self.assertFalse((self.custom / ".claude/settings.json").exists())

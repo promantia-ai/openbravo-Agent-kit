@@ -2,6 +2,7 @@
 """Install the Openbravo Claude starter pack into an instance and run the first scan.
 
   python3 install.py <instance root> [--agent claude|codex|antigravity ...] [--yes] [--allow-unguarded]
+                     [--browser | --no-browser]
                      [--custom-prefix PREFIX ...] [--catalina-home DIR] [--java-home DIR]
                      [--server-mode standalone|eclipse] [--profile FILE] [--custom PATH ...] [--openbravo PATH]
 
@@ -39,6 +40,7 @@ OLD_IMPORT_LINE = "@.claude/openbravo/rules.md"
 _SCRIPTS = ("guard_core", "guard_bash", "ob_sync", "ob_status")
 sys.path.insert(0, str(KIT_SRC / "bin"))
 import ob_agents  # noqa: E402  (each agent's layer; the Claude entries below come from it)
+import ob_browser  # noqa: E402
 from ob_agents import AGENTS  # noqa: E402
 
 
@@ -215,6 +217,34 @@ def switch_agents(ws, cfg, desired, removed, allow_unguarded):
     return [n for n in desired if n not in failed], failed
 
 
+def setup_browser(cfg, a, desired):
+    """Decide cfg["browser"]["enabled"] (flag, kept choice, or a question in a terminal), find npx, download the browsers."""
+    b = cfg.setdefault("browser", {})
+    if a.no_browser:
+        want = False
+    elif a.browser:
+        want = True
+    elif "enabled" in b:
+        want = b["enabled"]
+    elif sys.stdin.isatty():
+        want = input("Set up a browser for the agent? [Y/n]: ").strip().lower() not in ("n", "no")
+    else:
+        want = False
+        print("Browser: off (no terminal to ask); rerun with --browser to add it.")
+    npx = ob_browser.find_npx() if want else None
+    if want and not npx:
+        want = False
+        print("Browser skipped: install node 20+ (npx) and rerun with --browser.")
+    b["enabled"] = want
+    b["npx"] = npx
+    if not want:
+        return
+    if a.allow_unguarded and "codex" in desired:
+        b["codex_unguarded"] = True
+        print("Codex's browser runs without the kit's guard (--allow-unguarded).")
+    print("\n".join(ob_browser.install_browsers(cfg)))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("workspace", nargs="?", default=".")
@@ -229,6 +259,8 @@ def main():
     ap.add_argument("--profile", help="setup profile from a colleague's instance; /ob-start applies it")
     ap.add_argument("--agent", action="append", choices=AGENTS, help="agent to set up (repeatable; see above)")
     ap.add_argument("--yes", action="store_true", help="remove unlisted agents without asking")
+    ap.add_argument("--browser", action="store_true", help="set up a Playwright browser for the agent")
+    ap.add_argument("--no-browser", action="store_true", help="no browser for the agent")
     ap.add_argument("--allow-unguarded", action="store_true",
                     help="install an agent even when its safety hooks cannot be written")
     a = ap.parse_args()
@@ -328,6 +360,8 @@ def main():
             cfg["tomcat"] = ob_instance.runtime(cfg, cfg["instance"])
     cfg_file.write_text(json.dumps(cfg, indent=2))
     print(f"server_mode: {mode} ({ob_instance.SERVER_MODES[mode]})")
+    setup_browser(cfg, a, desired)
+    cfg_file.write_text(json.dumps(cfg, indent=2))
     agents, failed = switch_agents(ws, cfg, desired, removed, a.allow_unguarded)
     if not agents:
         sys.exit("No agent installed; fix the above and rerun.")

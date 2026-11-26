@@ -33,6 +33,7 @@ KIT = ".openbravo-kit"
 ALLOW_CMDS = [["python3", f"{KIT}/bin/ob_scan.py"], ["python3", f"{KIT}/bin/ob_deploy.py"],
               ["python3", f"{KIT}/bin/ob_setup.py", "check"], ["python3", f"{KIT}/bin/ob_setup.py", "export"],
               ["python3", f"{KIT}/bin/ob_setup.py", "profile", "export"],
+              ["python3", f"{KIT}/bin/ob_setup.py", "browser", "install"], ["python3", f"{KIT}/bin/ob_setup.py", "browser", "login-done"],
               ["python3", f"{KIT}/bin/ob_eclipse.py", "check"], ["python3", f"{KIT}/bin/ob_status.py"],
               ["ant", "smartbuild"], ["ant", "compile.development"], ["ant", "compile.web"]]
 _DB_ANT = [["ant", "update.database"], ["ant", "export.database"], ["ant", "smartbuild", "-Dlocal=no"]]

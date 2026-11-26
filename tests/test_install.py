@@ -17,6 +17,7 @@ import test_instance  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import install  # noqa: E402
 
+
 ROOT = test_instance.ROOT
 KIT_HOOK = 'python3 "$CLAUDE_PROJECT_DIR/.claude/openbravo/bin/guard_core.py"'
 
@@ -26,7 +27,8 @@ class InstallTest(unittest.TestCase):
 
     def install(self, *extra, rc=0):
         env = dict(os.environ, HOME=str(self.t / "home"))  # the instance registry lives under HOME
-        r = subprocess.run([sys.executable, str(ROOT / "install.py"), str(self.ob), "--custom-prefix", "com.acme", *extra],
+        r = subprocess.run([sys.executable, str(ROOT / "install.py"), str(self.ob), "--custom-prefix", "com.acme",
+                            *([] if "--browser" in extra else ["--no-browser"]), *extra],
                            capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env)  # no terminal: never prompts
         self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
         return r.stdout + r.stderr
@@ -53,12 +55,89 @@ class InstallTest(unittest.TestCase):
                 shutil.copytree(self.ob, ws, symlinks=True)
                 before = sorted(p.relative_to(ws) for p in ws.rglob("*"))
                 env = dict(os.environ, HOME=str(self.t / "home"))
-                r = subprocess.run([sys.executable, str(ROOT / "install.py"), str(ws), "--agent", "claude"],
+                r = subprocess.run([sys.executable, str(ROOT / "install.py"), str(ws), "--agent", "claude", "--no-browser"],
                                    capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env)
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn("cannot carry", r.stderr)
                 self.assertNotIn("Traceback", r.stderr)
                 self.assertEqual(sorted(p.relative_to(ws) for p in ws.rglob("*")), before)
+
+    def run_main(self, *extra, tty=False, npx="/fake/npx", inst=None):
+        argv = ["install.py", str(self.ob), "--agent", "claude", "--custom-prefix", "com.acme", "--server-mode", "standalone", *extra]
+        inst = inst or mock.Mock(return_value=[])
+        with mock.patch.object(sys, "argv", argv), mock.patch.dict(os.environ, {"HOME": str(self.t / "home")}), \
+                mock.patch.object(install.ob_browser, "find_npx", return_value=npx), \
+                mock.patch.object(install.ob_browser, "install_browsers", inst), \
+                mock.patch.object(sys.stdin, "isatty", return_value=tty), mock.patch("builtins.input", return_value=""), \
+                redirect_stdout(io.StringIO()) as out:
+            install.main()
+        return out.getvalue(), inst
+
+    def test_install_no_browser_flag(self):
+        self.run_main("--no-browser")
+        self.assertFalse(self.cfg()["browser"]["enabled"])
+        self.assertFalse((self.ob / ".mcp.json").exists())
+
+    def test_install_no_tty_defaults_off(self):
+        out, inst = self.run_main()
+        self.assertFalse(self.cfg()["browser"]["enabled"])
+        self.assertIn("rerun with --browser to add it", out)
+        inst.assert_not_called()
+
+    def test_install_tty_asks_and_defaults_yes(self):
+        out, inst = self.run_main(tty=True)
+        self.assertTrue(self.cfg()["browser"]["enabled"])
+        self.assertEqual(self.cfg()["browser"]["npx"], "/fake/npx")
+        inst.assert_called_once()
+
+    def test_install_browser_without_node20_skips(self):
+        bin = self.t / "bin"
+        bin.mkdir()
+        (bin / "node").write_text("#!/bin/sh\necho v18.19.0\n")
+        (bin / "npx").write_text("#!/bin/sh\n")
+        for f in bin.iterdir():
+            f.chmod(0o755)
+        env = {"PATH": f"{bin}:/usr/bin:/bin", "HOME": str(self.t / "home")}
+        r = subprocess.run([sys.executable, str(ROOT / "install.py"), str(self.ob), "--agent", "claude", "--browser"],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Browser skipped: install node 20+ (npx) and rerun with --browser", r.stdout)
+        self.assertFalse(self.cfg()["browser"]["enabled"])
+
+    def test_install_keeps_choice_on_rerun(self):
+        self.run_main("--browser")
+        out, inst = self.run_main()
+        self.assertTrue(self.cfg()["browser"]["enabled"])
+        inst.assert_called_once()
+        self.run_main("--no-browser")
+        self.run_main()
+        self.assertFalse(self.cfg()["browser"]["enabled"])
+
+    def test_install_downloads_pos_when_old(self):
+        js = self.ob / "modules/org.openbravo.mobile.core/web/org.openbravo.mobile.core/source/data/ob-dal.js"
+        js.parent.mkdir(parents=True)
+        js.write_text("window.openDatabase(")
+        (self.ob / "modules/org.openbravo.retail.posterminal").mkdir(parents=True, exist_ok=True)
+        seen = []
+        self.run_main("--browser", inst=lambda cfg: seen.append(cfg["browser"]["pos"]["choice"]) or [])
+        self.assertEqual(seen, ["old"])
+
+    def test_allow_unguarded_sets_codex_unguarded(self):
+        self.run_main("--browser", "--agent", "codex", "--allow-unguarded")
+        self.assertTrue(self.cfg()["browser"]["codex_unguarded"])
+
+    def test_download_failure_leaves_pos_out(self):
+        import ob_browser
+        cfg = {"browser": {"npx": "/fake/npx", "pos": {"choice": "old"}, "pos_executable": "/stale"}}
+
+        def run(cmd, *a, **kw):
+            ok = "playwright@1.38.1" not in cmd
+            return subprocess.CompletedProcess(cmd, 0 if ok else 1, "Install location: /x/chromium-1\n")
+        with mock.patch.object(subprocess, "run", run), mock.patch.object(Path, "glob", lambda s, p: [Path("/x/chrome")]):
+            msgs = ob_browser.install_browsers(cfg)
+        self.assertEqual(cfg["browser"]["backoffice_executable"], "/x/chrome")
+        self.assertNotIn("pos_executable", cfg["browser"])
+        self.assertIn("POS server is left out", " ".join(msgs))
 
     def test_failed_scan_says_guards_are_off(self):
         argv = ["install.py", str(self.ob), "--agent", "claude", "--custom-prefix", "com.acme"]
