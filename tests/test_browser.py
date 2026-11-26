@@ -129,6 +129,13 @@ class UnreadableTest(unittest.TestCase):
         src = ob / "modules/org.openbravo.mobile.core/web/org.openbravo.mobile.core/source/data"
         (src / "a-broken.js").symlink_to(t / "missing.js")
         self.assertEqual(ob_browser.pos_storage(ob), "websql")
+        # broken link alone: the pre-fix code raised FileNotFoundError here every time
+        t2 = Path(tempfile.mkdtemp())
+        ob2 = fake_ob(t2, "x")
+        d2 = ob2 / "modules/org.openbravo.mobile.core/web/org.openbravo.mobile.core/source/data"
+        (d2 / "ob-dal.js").unlink()
+        (d2 / "only-broken.js").symlink_to(t2 / "missing.js")
+        self.assertEqual(ob_browser.pos_storage(ob2), "indexeddb")
         custom = t / "custom"
         custom.mkdir()
         out = t / "ws/.openbravo-kit"
