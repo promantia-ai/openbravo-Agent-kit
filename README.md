@@ -12,7 +12,9 @@ companion that:
 4. **Sets up and checks the instance**: doctor, module linking from repos, properties, DB/first-build steps; Eclipse optional.
 5. **Debugs before it fixes**: `/ob-debug` lists every case on the code path that could cause a bug, rules them out with
    evidence, and confirms the root cause and a reproduction before any code changes.
-6. **Keeps local notes**: architecture overview and a plan/diagnosis/implementation record per change.
+6. **Can drive the app itself** (optional, `--browser`): a guarded Playwright browser for the backoffice and the POS
+   (old Chromium when the POS needs WebSQL) to reproduce and check changes; you log in, it never types a password.
+7. **Keeps local notes**: architecture overview and a plan/diagnosis/implementation record per change.
 
 ## Getting started (any machine, any Openbravo project)
 
@@ -263,8 +265,9 @@ the fix. Start it with the symptom, as exactly as you have it:
    variant must still behave, and every `TEMP ob-debug` line is removed. The `ob-reviewer` agent checks the fix targets
    the root cause named in `diagnosis.md`.
 
-You do the clicks: the agent has no login to the backoffice or POS, so it gives you the reproduction steps, asks for the
-result (and the browser console for POS), then reads the logs. The notes stay in `docs/ob/changes/<ticket>-<slug>/`
+With [the agent's browser](#the-agents-browser) the agent runs the reproduction itself in the session you logged in,
+reads the console and network calls, and asks you before any Complete/Post/Pay-type click. Without it you do the clicks:
+it gives you the steps, asks for the result (and the browser console for POS), then reads the logs. The notes stay in `docs/ob/changes/<ticket>-<slug>/`
 (`diagnosis.md`, `plan.md`, `implementation.md`); `/ob-debug <same ticket>` resumes from them.
 
 ## What each change needs to show up
@@ -305,21 +308,8 @@ shell writes and destructive commands still ask.
 If your permission mode does not show these prompts (some Claude auto/bypass modes), set `"bash_guard_mode": "deny"` in
 `.openbravo-kit/config.json`: those commands are then refused and the agent asks you to run them yourself (in Claude, with `! <command>`).
 
-**The agent's browser (what it may do).** Free: looking (snapshots, console, network, screenshots), navigating within
-this instance, typing in text fields, draft saves, plain keys. It asks you for:
-- clicks and typing on an element whose label reads like a process or commit (e.g. Complete, Process, Post, Void, Close,
-  Delete, Pay, Sync, OK/Done/Yes on popups, Total, and the Spanish equivalents), on an element with no visible label (icon-only
-  buttons), or on anything not in the last snapshot;
-- typing into non-text elements, typed text with a line break, or `submit`;
-- the keys Enter, Space, Delete, Backspace and any Control/Alt/Meta combination (plain keys are free);
-- running JavaScript, dialogs, file uploads, and any tool the kit does not know;
-- a snapshot of a login page, and reading a network request that is not in the last request list.
-
-Refused: leaving `http://localhost:<port>/<context>`, typing on a login page or into a password field (you log in in the
-window), reading the login request, and `filename` arguments. Codex turns every ask into a refusal ("ask the developer to
-click it in the browser"). Known gaps: buttons labelled in another language than the word list are not recognised as risky;
-SmartClient fields without accessible names may ask on every type. Passwords that end up in the browser's page files are
-redacted after each action.
+**The agent's browser** has its own check on every action: free / asks / refused, see
+[What the browser may do](#what-the-browser-may-do).
 
 **The guard protects itself.** Edits and shell writes are also blocked on `.openbravo-kit/bin/`, `guard.json`,
 `config.json`, the kit's change-detection state and install record in `.openbravo-kit/run/`, each agent's hook files and
@@ -336,28 +326,107 @@ writes it to `config.json` or notes. The `/ob-start` interview never records pas
 
 ## The agent's browser
 
-Install with `--browser` gives the agent a Playwright browser it drives itself: `ob-browser` for the backoffice, and
-`ob-pos-browser` for the POS when the POS needs an old Chromium. `/ob-debug`, `/ob-deploy` and `/ob-customize` use it to
-open the screen, run the steps, read the console and network calls and take screenshots (copied into
-`docs/ob/changes/<ticket>-<slug>/`); without it they fall back to asking you to click and paste.
-- **Needs** node 20+ (`npx`). Install downloads Playwright's Chromium for the backoffice and, when the POS uses WebSQL,
-  Chromium 117 (playwright 1.38.1) for the POS (about 150 MB more). `python3 .openbravo-kit/bin/ob_setup.py browser install`
-  downloads again and updates the agent files; a failed download keeps a browser that still works (without a backoffice
-  build the backoffice runs in the system Chrome). Each browser keeps its own profile in the instance's
-  `.openbravo-kit/browser/` (`profile`, `pos-profile`; page snapshots in `out-ob-browser`, `out-ob-pos-browser`), so a
-  login and a linked terminal last.
-- **You log in, not the agent.** In `/ob-start` the agent opens the login page, you type the login in the window; the
-  agent never types a password. `ob_setup.py browser login-done` closes that step (also how to skip it without a display).
-- **POS URL**: `http://localhost:<port>/<context>/web/org.openbravo.retail.posterminal/`; backoffice login:
-  `/<context>/security/Login`.
-- **Which POS browser**: per instance, in this order: a `- POS browser: <major>` line under "### Local data and test setup"
-  in `docs/ob/architecture.md`; else the code (a WebSQL call in `org.openbravo.mobile.core` means old Chromium); else none
-  (no POS module). 19Q3 uses WebSQL per terminal (`obpos_applications.use_wasm_impl`), so it gets the old one, and WASM
-  terminals also run in it. The doctor prints the result, e.g. `PR19Q3.4 · POS storage websql → POS browser: old (...)`.
-  An old Chromium has unpatched holes; it is held to the same localhost-only rule.
-- **Agents**: Claude gets both servers through `.mcp.json` and guarded hooks. Codex only with `--allow-unguarded`, on
-  each install run (a rerun without it takes Codex's browser away). Antigravity gets no browser (the doctor says so).
-- **One session per profile**: a second session gets "the agent's browser is in use by another session (profile lock)".
+Optional. Install with `--browser` and the agent gets a real browser it drives itself, so it can open a screen, run the
+reproduction, read the console and network calls and take screenshots, instead of asking you to click and paste.
+`/ob-debug` (reproduction and near variant), `/ob-deploy` (reload and look after a change) and `/ob-customize` (exercise
+the scenario, before/after screenshots) use it; screenshots that matter are copied into `docs/ob/changes/<ticket>-<slug>/`.
+Without it, or when it can't be used (logged out, in use by another session), those skills fall back to giving you the
+clicks.
+
+### What you get
+| Browser | For | Chromium |
+|---|---|---|
+| `ob-browser` | the backoffice, and the POS when the POS does not need an old browser | Playwright's current Chromium (falls back to the system Chrome if that download fails) |
+| `ob-pos-browser` | the POS, only when it needs WebSQL (see below) | Chromium 117 (from playwright 1.38.1) |
+
+Both run `@playwright/mcp@0.0.86` through `npx`, headed (a visible window). Each keeps its own profile in the instance
+(`.openbravo-kit/browser/profile`, `pos-profile`), so your login and a linked POS terminal survive restarts, and writes
+its page snapshots and screenshots to `.openbravo-kit/browser/out-ob-browser` / `out-ob-pos-browser`. All of
+`.openbravo-kit/browser/` stays on your machine.
+
+### What it needs
+- node **20 or newer** with `npx` (found on `PATH` or under `~/.nvm`). Without it install skips the browser and says so;
+  install node (`nvm install 20`) and rerun `install.py <instance> --browser`.
+- A display (X11 or Wayland) for the window. No display: skip the login step (below) and the skills fall back.
+- Disk and network on first install: Playwright's Chromium (about 150 MB), plus Chromium 117 for a WebSQL POS (about
+  150 MB more). The first browser start also downloads `@playwright/mcp` into npm's cache.
+
+### Setting it up
+1. `python3 install.py <instance> --browser` (or answer **Y** to "Set up a browser for the agent?"; `--no-browser` turns it
+   off; with neither flag and no terminal it stays off). Reruns keep your choice, and with the browser on each rerun
+   checks the downloads again (quick when they are already there).
+2. Install decides which POS browser the instance needs, downloads the browsers and writes the agent's files.
+3. In the first session, `/ob-start` opens `http://localhost:<port>/<context>/security/Login` in the agent's window:
+   **you** log in there. With the POS it then opens `/<context>/web/org.openbravo.retail.posterminal/` (in
+   `ob-pos-browser` when the POS needs the old browser, else in `ob-browser`) and you link the terminal once (terminal key,
+   login). The agent then runs `ob_setup.py browser login-done`; run the same command yourself to skip the step.
+4. Later: `python3 .openbravo-kit/bin/ob_setup.py browser install` downloads the browsers again and updates the agent's
+   files. A failed download keeps a browser that still works.
+
+The agent **never types a password**. A logged-out session shows the login page: the agent asks you to log in in the
+window and continues after.
+
+### Which POS browser (per instance)
+Openbravo's POS stored its offline data in WebSQL, which Chromium removed after version 118. Newer POS releases use a WASM
+SQLite store instead. The kit decides, in this order:
+1. **Your project context**: a line `- POS browser: <major>` under "## Project context" in `docs/ob/architecture.md`
+   (the Chromium version your stores run). 118 or lower → old browser; higher → current. `/ob-start` asks for it only if
+   the team cares.
+2. **The code**: a `window.openDatabase(` call in `modules/org.openbravo.mobile.core/web/**/source` → the POS can use
+   WebSQL → old browser.
+3. Otherwise the current browser; no `org.openbravo.retail.posterminal` module → no POS browser.
+
+The doctor prints the result and the reason, for example
+`PR19Q3.4 · POS storage websql → POS browser: old (mobile.core has a WebSQL path ...)`, and warns when your project
+context asks for a current browser but the code still has WebSQL. On 19Q3 the store is chosen per terminal
+(`obpos_applications.use_wasm_impl`): most terminals use WebSQL, so it gets the old browser, and WASM terminals also run in
+it. An old Chromium has unpatched security holes: it is held to the same localhost-only rule as the other.
+
+### What the browser may do
+The kit checks every browser action before it runs, from the last page snapshot.
+
+**Free** (no prompt): snapshots, screenshots, console and network lists, hover, wait, tabs, resize, close, going back,
+navigating anywhere inside this instance, typing in a named text field, choosing an option, clicks on labelled elements
+that are not risky, and plain keys (letters, arrows, Tab, Escape).
+
+**Asks you first:**
+- a click or typing on an element whose text, or a button around it, reads like a process or commit: Complete, Process,
+  Post, Unpost, Book, Void, Close, Reactivate, Reverse, Cancel, Confirm, Submit, Approve, Delete, Remove, Generate,
+  Create, Pay, Sync, Done, OK, Total, Yes, Accept, and the Spanish Aceptar, Completar, Procesar, Contabilizar, Eliminar,
+  Borrar, Anular, Reactivar, Pagar;
+- an element with no visible label (icon-only buttons), or one that is not in the last snapshot;
+- typing into something that is not a text field, text with Enter, Tab, Escape or another control character, or
+  `submit`;
+- the keys Enter, Space, Delete, Backspace and any Control, Alt or Meta combination;
+- a URL inside the instance that runs an old servlet command (`Command=` other than `DEFAULT`, `/ad_actionbutton/`,
+  `/ad_process/`): a GET there can change data;
+- running JavaScript, dialogs, drag and drop, file uploads, and any tool the kit does not know;
+- a snapshot of a login page, and reading a network request that is not in the last request list.
+
+**Refused:**
+- any URL outside `http://localhost:<port>/<context>` (other sites, other Tomcat apps, `..;` tricks);
+- typing on a login page or into a password field;
+- reading the login request (it carries your password);
+- `filename` arguments (the browser would write files past the edit guard).
+
+If the check itself fails (a bug, an unreadable config), the action asks instead of running, and navigation is refused.
+Passwords that end up in the page snapshot files are replaced by `[redacted]` after every action.
+
+### Per agent
+| Agent | Browser |
+|---|---|
+| Claude | both servers in `.mcp.json` (git-excluded when the kit creates it, started without an approval prompt), free tools pre-approved, every call checked by the kit's hook; asks show as Claude's normal prompt |
+| Codex | only with `--allow-unguarded`, on every install run (a rerun without it removes Codex's browser): the kit's hook check is not verified to stop MCP calls in Codex. Every ask becomes a refusal: "ask the developer to click it in the browser" |
+| Antigravity | none: its MCP config is global, not per project. The doctor notes it |
+
+### Known gaps
+- Risky buttons labelled in another language than the word list are not recognised (they are free if they have a label).
+- SmartClient form fields without an accessible name may ask on every type.
+- One session per profile: a second agent session on the same instance gets "the agent's browser is in use by another
+  session (profile lock)".
+- If a recorded Chromium file is deleted, the doctor still shows the backoffice browser as OK but it will not start: run
+  `ob_setup.py browser install`.
+- Not yet tried in a live session on a real instance (unit tests and reviews only).
 
 ## Troubleshooting
 
@@ -388,6 +457,7 @@ open the screen, run the steps, read the console and network calls and take scre
   reproductions and the browser console are yours to run and paste. With `server_mode` eclipse the server output is in
   Eclipse's Console view, not `catalina.out`. `/ob-debug` has not yet been tried on a real bug.
 - **No commits, pushes or remote deploys**: work stays in your working tree; test/production delivery is your team's process.
+- **The agent's browser** has passed its unit tests and reviews but not yet a live session on a real instance (see [Known gaps](#known-gaps)).
 - **Tested** on a real 18Q3 instance (Enyo POS) only. Newer releases with the React / state-API POS are untested: check
   the first `/ob-map` summary and `extension-points.md` there.
 - **Other agents** than Claude Code, Codex and Antigravity get no skills or safety hooks. The scripts in
@@ -451,6 +521,7 @@ Helper agents: `ob-tracer` (read-only: where does this moment happen, which hook
 | `.openbravo-kit/module-roles.md` | business role per module (yours; never overwritten) |
 | `.openbravo-kit/config.json`, `guard.json` | instance facts (repos, Tomcat, JDK, In Development modules) and read-only paths |
 | `.openbravo-kit/bin/` | `ob_scan`, `ob_deploy`, `ob_setup`, `ob_eclipse`; `ob_hook.py` is the one hook entry point of every agent: it blocks core edits, stops destructive commands, syncs web files and gives the session-start reminder of open `/ob-start` steps |
+| `.mcp.json`, `.openbravo-kit/browser/` | only with `--browser`: the `ob-browser` / `ob-pos-browser` servers (git-excluded) and their profiles and page snapshots |
 | `docs/ob/architecture.md`, `docs/ob/changes/<ticket>-<slug>/` | local notes: architecture (the scanner rewrites only the generated block), `diagnosis.md`, `plan.md`, `implementation.md` per change |
 
 `OB_ALLOW_CORE_EDIT=1` before starting the agent unblocks edits on core for one session; shell writes and destructive commands still stop.
