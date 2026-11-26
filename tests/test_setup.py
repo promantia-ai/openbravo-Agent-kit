@@ -553,6 +553,43 @@ class SetupTest(unittest.TestCase):
         self.assertNotIn("bbdd.password=x", props)
         self.assertIn("ignored (not setup keys, or not plain values): bbdd.user, source.path", out)
 
+    def browser_steps(self, **b):
+        f = self.out / "config.json"
+        c = json.loads(f.read_text())
+        c["setup_done"] = True
+        c["browser"] = b
+        f.write_text(json.dumps(c))
+        return [t for t in ob_status.open_steps(self.out, self.ob / "docs/ob/architecture.md") if "browser" in t]
+
+    def test_status_browser_step_open(self):
+        self.assertEqual(self.browser_steps(enabled=True, pos={"choice": "none"}), ["log in once in the agent's browser"])
+        self.assertEqual(self.browser_steps(enabled=True, pos={"choice": "old"}),
+                         ["log in once in the agent's browser and link a POS terminal"])
+        self.assertEqual(self.browser_steps(enabled=True), ["log in once in the agent's browser"])
+
+    def test_status_browser_step_after_the_login_check(self):
+        f = self.out / "config.json"
+        c = json.loads(f.read_text())
+        c.update(setup_done=False, browser={"enabled": True})
+        f.write_text(json.dumps(c))
+        steps = ob_status.open_steps(self.out, self.ob / "docs/ob/architecture.md")
+        self.assertLess(steps.index("environment check, first build and login"),
+                        steps.index("log in once in the agent's browser"))
+
+    def test_status_browser_step_closed_after_login_done(self):
+        self.assertEqual(self.browser_steps(enabled=True, login_done=True, pos={"choice": "old"}), [])
+
+    def test_status_browser_step_absent_when_disabled(self):
+        self.assertEqual(self.browser_steps(enabled=False), [])
+        self.assertEqual(self.browser_steps(), [])
+
+    def test_pos_browser_line_keeps_the_empty_heading_count(self):
+        arch = self.ob / "docs/ob/architecture.md"
+        arch.parent.mkdir(parents=True, exist_ok=True)
+        arch.write_text("## Project context\n### Terms\n\n### Local data and test setup\n- POS browser: 117\n")
+        todo = lambda: [t for t in ob_status.open_steps(self.out, arch) if "context interview" in t]  # noqa: E731
+        self.assertEqual(todo(), ["project context interview (1 heading(s) empty)"])
+
     def test_repo_key(self):
         for url in ("https://u@Example.com/acme/a.git", "git@example.com:acme/a", "ssh://git@example.com/acme/a/"):
             self.assertEqual(ob_setup.repo_key(url), "example.com/acme/a")

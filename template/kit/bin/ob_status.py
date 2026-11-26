@@ -64,6 +64,10 @@ def open_steps(kit, arch):
         todo.append(f"write the role of {len(missing)} custom module(s)")
     if not cfg.get("setup_done"):
         todo.append("environment check, first build and login")
+    b = cfg.get("browser") or {}
+    if b.get("enabled") and not b.get("login_done"):
+        pos = (b.get("pos") or {}).get("choice", "none") != "none"
+        todo.append("log in once in the agent's browser" + (" and link a POS terminal" if pos else ""))
     ctx = section(arch.read_text(), "## Project context") if arch.is_file() else ["### ?"]
     empty, body = 0, None
     for line in ctx + ["### end"]:
