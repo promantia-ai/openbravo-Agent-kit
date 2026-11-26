@@ -117,7 +117,7 @@ class PackTest(unittest.TestCase):
         self.assertFalse((self.custom / "CLAUDE.md").exists())
         self.assertIn(str(self.ob), s["permissions"]["additionalDirectories"])
         for f in ("skills/ob-customize/SKILL.md", "skills/ob-deploy/SKILL.md", "skills/ob-setup/SKILL.md",
-                  "skills/ob-eclipse/SKILL.md", "skills/ob-start/SKILL.md", "agents/ob-tracer.md", "agents/ob-reviewer.md"):
+                  "skills/ob-eclipse/SKILL.md", "skills/ob-start/SKILL.md", "skills/ob-debug/SKILL.md", "agents/ob-tracer.md", "agents/ob-reviewer.md"):
             self.assertTrue((self.custom / ".claude" / f).is_file(), f)
         self.assertIn("### Branches and tickets", (self.custom / "docs/ob/architecture.md").read_text())
 

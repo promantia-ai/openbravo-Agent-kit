@@ -20,7 +20,7 @@ These docs are local to this developer (git-excluded). Never commit them or the 
 
 ## Workflow
 Skills (`/ob-start`; in Codex `$ob-start`): ob-start for a first session or an unfinished setup. ob-customize for any change (uses the `ob-tracer` helper agent to find the moment, writes plan.md, ends with ob-deploy and the
-`ob-reviewer` helper agent). ob-deploy to render a change. ob-setup for environment problems. ob-eclipse only if the user uses Eclipse.
+`ob-reviewer` helper agent). ob-debug for a bug whose cause is unknown (cases, root cause, repro, then the fix via ob-customize). ob-deploy to render a change. ob-setup for environment problems. ob-eclipse only if the user uses Eclipse.
 No helper agents available? Follow `.openbravo-kit/agents/ob-tracer.md` / `ob-reviewer.md` yourself. Agent-specific notes: `.openbravo-kit/agent-notes/`.
 
 ## Boundaries

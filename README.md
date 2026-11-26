@@ -10,7 +10,9 @@ companion that:
 3. **Renders changes in the running app**: web files are synced as they are edited; `/ob-deploy` builds, updates the DB
    or restarts Tomcat only as much as the change needs, using this instance's JDK and Tomcat.
 4. **Sets up and checks the instance**: doctor, module linking from repos, properties, DB/first-build steps; Eclipse optional.
-5. **Keeps local notes**: architecture overview and a plan/implementation record per change.
+5. **Debugs before it fixes**: `/ob-debug` lists every case on the code path that could cause a bug, rules them out with
+   evidence, and confirms the root cause and a reproduction before any code changes.
+6. **Keeps local notes**: architecture overview and a plan/diagnosis/implementation record per change.
 
 ## Getting started (any machine, any Openbravo project)
 
@@ -75,6 +77,7 @@ Until it is finished, every agent session in the instance starts with a one-line
 | Need | Command |
 |---|---|
 | A ticket, CR or fix | `/ob-customize <ticket or requirement>` |
+| A bug with an unknown cause | `/ob-debug <error or symptom>` |
 | See the change in the running app | `/ob-deploy` |
 | Build or environment trouble | `/ob-setup` |
 | Modules added, linked or upgraded | `/ob-map` |
@@ -86,7 +89,9 @@ answer each prompt (Codex blocks most of them instead, see below). Core and vend
 ### 6. Updating the kit
 `git -C ~/tools/openbravo-claude-starter pull` (or copy the newer folder over the old one), then rerun the same
 `install.py` command (or just `install.py /path/to/instance` to keep the installed agents). Generated files are refreshed;
-`module-roles.md`, `docs/ob/architecture.md` and `docs/ob/changes/` are never overwritten.
+`module-roles.md`, `docs/ob/architecture.md` and `docs/ob/changes/` are never overwritten. New skills (such as `/ob-debug`)
+arrive the same way; an install from before `.openbravo-kit/` (kit files in `.claude/openbravo/`) is migrated in place.
+Restart agent sessions in the instance afterwards so they load the new skills and hooks.
 
 ### 7. When to rescan (`/ob-map`)
 The indexes describe the code as it was at the last scan. Rescan after: linking, adding or removing modules; switching
@@ -224,6 +229,40 @@ and says why if it climbs:
 Application Dictionary changes are made in the Openbravo UI (or dev-DB SQL) assigned to the custom module, then
 exported with `ant export.database` (the module must be **In Development**). The agent never hand-writes AD XML or UUIDs.
 
+## How a bug is debugged (`/ob-debug`)
+
+For a bug whose cause is not known yet: an error, a stack trace, wrong data or totals, a hook that does nothing, POS
+sync/import failures, "works for X but not for Y", "only in production". Once the cause is known, `/ob-customize` does
+the fix. Start it with the symptom, as exactly as you have it:
+```
+/ob-debug POS receipt sync fails with "NullPointerException in OrderLoader" for store 0123 since yesterday's deploy
+```
+1. **Symptom**: error text or trace, screen, user/role/org, record, expected vs actual, since when, how often, which
+   environment. One question if the moment or the error is missing.
+2. **Evidence, read-only**: `ob_deploy.py tomcat logs` (errors since the last start), `grep`/`zgrep` in `catalina.out`,
+   `openbravo.log` and its rotated `.gz` files, the Data Import Entries / Errors While Importing POS Data windows,
+   `psql -c "SELECT …"` with WHERE and LIMIT (connection from `Openbravo.properties`, never the password), and
+   `ob_deploy.py status` to rule out the app running other code than the source. Only on another environment: its log
+   excerpt and module versions are compared with local first.
+3. **Trace** from the stack trace (topmost custom frame first) or from the moment with the `ob-tracer` agent;
+   `git log` in the custom repos for "started after X".
+4. **Cases**: every condition on the path that can produce this exact symptom, one row each in `diagnosis.md` with
+   `file:line`, evidence for, evidence against, and **ruled out** / **possible**. When evidence is short: a breakpoint you
+   set (JPDA port, or Eclipse Debug), a log level you raise, or temporary log lines in the custom module marked
+   `TEMP ob-debug`.
+5. **Root cause and reproduction**: the one case left, with `file:line` and why; the shortest steps that fail every time
+   and a near variant that does not. If two cases remain, a check that tells them apart comes first. A core/vendor cause
+   is first looked up in Openbravo's issue tracker (generic error text only).
+6. **Fix proposal and plan**: in the custom module that has the bug, through the lowest extension rung for core/vendor
+   behaviour, or as data/config steps for bad data. `plan.md` links `diagnosis.md`. **Nothing is changed until you approve.**
+7. **Fix and verify** through `/ob-customize` (implement, `/ob-deploy`, review): the reproduction must pass, the near
+   variant must still behave, and every `TEMP ob-debug` line is removed. The `ob-reviewer` agent checks the fix targets
+   the root cause named in `diagnosis.md`.
+
+You do the clicks: the agent has no login to the backoffice or POS, so it gives you the reproduction steps, asks for the
+result (and the browser console for POS), then reads the logs. The notes stay in `docs/ob/changes/<ticket>-<slug>/`
+(`diagnosis.md`, `plan.md`, `implementation.md`); `/ob-debug <same ticket>` resumes from them.
+
 ## What each change needs to show up
 
 `/ob-deploy` works this out from the files changed since the last deploy; for reference:
@@ -286,6 +325,7 @@ writes it to `config.json` or notes. The `/ob-start` interview never records pas
 | JS change not visible | module not In Development (restart Tomcat), POS cache (clear site data), or Eclipse serves another webapp copy (see the Eclipse guide) |
 | "Blocked: core/vendor path" when the agent edits | working as intended: the change belongs in a custom module; if the repo is really yours, confirm its role in `/ob-map` |
 | The agent doesn't know a module or hook | indexes are stale → `/ob-map` |
+| An error or wrong behaviour in the app, cause unclear, or a fix that didn't hold | `/ob-debug <symptom>`: root cause and reproduction before the next fix |
 
 ## Limits and what it does not do (yet)
 
@@ -296,6 +336,9 @@ writes it to `config.json` or notes. The `/ob-start` interview never records pas
   Passwords never go into the chat: the lines that carry one are run by you with `! <command>`.
 - **Eclipse workspace**: project files are generated, but the workspace, project import, JRE and server are clicks you
   do (printed by `ob_eclipse.py steps`).
+- **`/ob-debug` cannot click or read the browser**: backoffice/POS reproductions and the browser console are yours to
+  run and paste; with `server_mode` eclipse the server output is in Eclipse's Console view, not `catalina.out`. It has
+  not yet been tried on a real bug.
 - **No commits, pushes or remote deploys**: work stays in your working tree; test/production delivery is your team's process.
 - **Tested** on a real 18Q3 instance (Enyo POS) only. Newer releases with the React / state-API POS are untested: check
   the first `/ob-map` summary and `extension-points.md` there.
@@ -341,11 +384,13 @@ The full guide is installed with the kit as `.openbravo-kit/eclipse-guide.md`
 | `/ob-start` | first session / onboarding: applies a waiting setup profile, runs the steps below in order, records project context, resumable |
 | `/ob-map` | scan, confirm repo roles, write module roles, summary of risks and environment |
 | `/ob-customize` | requirement → plan.md (with core/vendor example) → implement in a custom module → `/ob-deploy` → review → implementation.md |
+| `/ob-debug` | symptom → every case on the code path where it can arise → root cause and reproduction in diagnosis.md → fix approved, then `/ob-customize` → repro rerun |
 | `/ob-deploy` | what changed since the last deploy and the cheapest step to show it (copy+reload, smartbuild, DB update, restart) |
 | `/ob-setup` | doctor, link modules from repos (or run the team's link script), export/restore link lists, setup profile for a colleague's machine, properties, DB steps |
 | `/ob-eclipse` | optional: regenerate `.classpath` / WTP component from Openbravo's templates, verify Eclipse's webapp, UI steps |
 
-Helper agents: `ob-tracer` (read-only: where does this moment happen, which hook fires there), `ob-reviewer` (checks a finished change).
+Helper agents: `ob-tracer` (read-only: where does this moment happen, which hook fires there; used by `/ob-customize` and
+`/ob-debug`), `ob-reviewer` (checks a finished change; for a bug fix also that it targets the diagnosed root cause).
 
 ## What it adds
 
@@ -358,7 +403,7 @@ Helper agents: `ob-tracer` (read-only: where does this moment happen, which hook
 | `.openbravo-kit/module-roles.md` | business role per module (yours; never overwritten) |
 | `.openbravo-kit/config.json`, `guard.json` | instance facts (repos, Tomcat, JDK, In Development modules) and read-only paths |
 | `.openbravo-kit/bin/` | `ob_scan`, `ob_deploy`, `ob_setup`, `ob_eclipse`; `ob_hook.py` is the one hook entry point of every agent: it blocks core edits, stops destructive commands, syncs web files and gives the session-start reminder of open `/ob-start` steps |
-| `docs/ob/architecture.md`, `docs/ob/changes/` | local notes; the scanner rewrites only the generated block |
+| `docs/ob/architecture.md`, `docs/ob/changes/<ticket>-<slug>/` | local notes: architecture (the scanner rewrites only the generated block), `diagnosis.md`, `plan.md`, `implementation.md` per change |
 
 `OB_ALLOW_CORE_EDIT=1` before starting the agent unblocks edits on core for one session; shell writes and destructive commands still stop.
 

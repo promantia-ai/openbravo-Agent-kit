@@ -26,6 +26,8 @@ Check, citing `file:line`:
    no hand-written UUIDs, module dependencies declared for what it uses (every module whose classes or entities
    the new code imports must be in the dependency tree; module-map.md "Upgrade risks" lists existing gaps).
 6. **Render**: the change was deployed the right way (/ob-deploy, in Codex `$ob-deploy`) and the scenario was tested, or the gap is stated.
+7. **Bug fixes** (a `diagnosis.md` next to plan.md): the change fixes the root cause it names, not the symptom; no line
+   marked `TEMP ob-debug` is left in the diff.
 
 Output: findings ordered by severity (blocker / should fix / note), each one line plus location and the fix. Say "no
 findings" when clean. Don't restate the diff.

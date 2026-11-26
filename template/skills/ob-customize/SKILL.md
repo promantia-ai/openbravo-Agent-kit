@@ -9,12 +9,13 @@ Read `.openbravo-kit/extension-guide.md` first. If `.openbravo-kit/module-map.md
 Use "Project context" in `docs/ob/architecture.md` (branch and ticket conventions, test setup, terms); if it is
 empty, suggest the ob-start skill (`/ob-start`, in Codex `$ob-start`) once and go on.
 Work notes live in `docs/ob/changes/<ticket>-<slug>/` (local to this developer, never committed). Ticket id is optional;
-use a short slug otherwise. If the folder already exists, read `plan.md` / `implementation.md` there first and continue.
+use a short slug otherwise. If the folder already exists, read `diagnosis.md` / `plan.md` / `implementation.md` there first and continue.
 
 ## 1. Pin down the moment
 Restate the requirement as **"when <event> in <screen/process>, <do/block/show> <what>"**. List each layer it touches:
 data, business rule, backoffice UI, POS UI/behaviour, process/integration, print/report.
 If the trigger moment or expected result is unclear, ask one question before going on.
+A bug whose cause isn't confirmed yet: run the ob-debug skill (`/ob-debug`, in Codex `$ob-debug`) first; it comes back here at step 5.
 
 ## 2. Find where it happens today
 - Use the `ob-tracer` helper agent if available (read-only), otherwise follow `.openbravo-kit/agents/ob-tracer.md` yourself, to find the core/vendor code that runs at that moment and the hook, kind or
