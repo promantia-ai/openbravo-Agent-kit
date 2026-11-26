@@ -342,7 +342,8 @@ def browser_checks(cfg, ok, probs):
     install = "python3 .openbravo-kit/bin/ob_setup.py browser install"
     npx = b.get("npx") or ob_browser.find_npx()
     node = str(Path(npx).with_name("node")) if npx else ""
-    v = run([node, "--version"])[1].strip() if npx else "not found"
+    rc, v = run([node, "--version"]) if npx else (None, "")
+    v = v if rc == 0 else "not found"
     if not npx or ob_browser._node_major(node) < ob_browser.NODE_MIN:
         probs.append(f"browser: node {v} (npx {npx}); the browser server needs node {ob_browser.NODE_MIN}+. "
                      f"Install it (nvm install {ob_browser.NODE_MIN}) and rerun install.py --browser.")
@@ -362,15 +363,15 @@ def browser_checks(cfg, ok, probs):
             ok.append(f"{kind} Chromium build present: {exe}")
         else:
             probs.append(f"{kind} Chromium build missing ({exe or 'not recorded'}): {install}")
-    cached = any(json.loads(f.read_text() or "{}").get("version") == ob_browser.MCP_VERSION
-                 for f in Path.home().glob(".npm/_npx/*/node_modules/@playwright/mcp/package.json")
-                 if f.is_file())
+    cached = any(guard_bash.load_json(f, {}).get("version") == ob_browser.MCP_VERSION
+                 for f in Path.home().glob(".npm/_npx/*/node_modules/@playwright/mcp/package.json"))
     if not cached:
         ok.append(f"first browser start downloads @playwright/mcp@{ob_browser.MCP_VERSION}")
     want = ob_agents.browser_servers(cfg)
     for agent in cfg.get("agents") or []:
         if agent == "claude":
-            have = (guard_bash.load_json(ws / ".mcp.json", {}).get("mcpServers") or {})
+            mcp = guard_bash.load_json(ws / ".mcp.json", {})
+            have = (mcp.get("mcpServers") if isinstance(mcp, dict) else None) or {}
         elif agent == "codex" and b.get("codex_unguarded"):
             try:
                 have = {n: 1 for n in want if f"[mcp_servers.{n}]" in (ws / ".codex/config.toml").read_text()}

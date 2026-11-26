@@ -384,6 +384,20 @@ class SetupTest(unittest.TestCase):
         self.assertNotIn("in use by another session", out)
         self.assertIn("stale lock", out)
 
+    def test_doctor_browser_survives_bad_files(self):
+        from unittest import mock
+        self.browser_cfg()
+        home = self.t / "home"
+        pkg = home / ".npm/_npx/abc/node_modules/@playwright/mcp/package.json"
+        pkg.parent.mkdir(parents=True)
+        pkg.write_text('{"vers')  # interrupted download
+        (self.ob / ".mcp.json").write_text("[]")
+        self.cfg["browser"]["npx"] = str(self.t / "no/npx")
+        with mock.patch.dict(os.environ, {"HOME": str(home), "PATH": "/nonexistent"}):
+            out = self.doctor("claude")
+        self.assertIn("first browser start downloads @playwright/mcp@", out)
+        self.assertIn("node not found", out)
+
     def test_doctor_browser_off_line(self):
         self.assertIn("browser: off (install.py --browser to add)", self.doctor("claude"))
         self.browser_cfg()
