@@ -1,0 +1,25 @@
+{
+  "session_id": "4f821af0-b368-4a88-90b6-a530b4dd03ce",
+  "transcript_path": "/WS/.transcript/4f821af0-b368-4a88-90b6-a530b4dd03ce.jsonl",
+  "cwd": "/WS",
+  "prompt_id": "bb105638-227d-4f51-a416-68619b50d578",
+  "permission_mode": "default",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__ob-browser__browser_snapshot",
+  "tool_input": {},
+  "tool_response": [
+    {
+      "type": "text",
+      "text": "### Page\n- Page URL: http://localhost:8791/\n- Page Title: Stub\n- Console: 1 errors, 0 warnings\n### Snapshot\n```yaml\n- generic [active] [ref=e1]:\n  - toolbar \"Toolbar\" [ref=e2]:\n    - button \"Search\" [ref=e3]\n    - button \"Complete\" [ref=e5]\n  - generic [ref=e6]:\n    - textbox \"User\" [ref=e7]\n    - textbox \"Password\" [ref=e8]\n    - button \"Log in\" [ref=e9]\n  - generic [ref=e10]:\n    - text: Save\n    - emphasis [ref=e11]: draft\n  - button \"Ask\" [ref=e12]\n```"
+    }
+  ],
+  "tool_use_id": "toolu_01TMRN5GrLJ982XfSN31powA",
+  "duration_ms": 8,
+  "mcp_server": {
+    "name": "ob-browser",
+    "source": "project"
+  }
+}

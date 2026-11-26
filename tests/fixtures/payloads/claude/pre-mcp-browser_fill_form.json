@@ -1,0 +1,33 @@
+{
+  "session_id": "4f821af0-b368-4a88-90b6-a530b4dd03ce",
+  "transcript_path": "/WS/.transcript/4f821af0-b368-4a88-90b6-a530b4dd03ce.jsonl",
+  "cwd": "/WS",
+  "prompt_id": "bb105638-227d-4f51-a416-68619b50d578",
+  "permission_mode": "default",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "mcp__ob-browser__browser_fill_form",
+  "tool_input": {
+    "fields": [
+      {
+        "target": "e7",
+        "name": "User",
+        "type": "textbox",
+        "value": "bob"
+      },
+      {
+        "target": "e8",
+        "name": "Password",
+        "type": "textbox",
+        "value": "s3cretPW"
+      }
+    ]
+  },
+  "tool_use_id": "toolu_017SoqinjC5KUsBrzdsJEbrN",
+  "mcp_server": {
+    "name": "ob-browser",
+    "source": "project"
+  }
+}
