@@ -39,7 +39,7 @@ BROWSER_HOOKS = [("PreToolUse", BROWSER_MATCHER, "pre"), ("PostToolUse", BROWSER
 BROWSER_ALLOW = [f"mcp__{s}__{t}" for s in ob_browser.SERVERS for t in sorted(ob_browser.SAFE)]
 ALLOW = [f"Bash({' '.join(c)}:*)" for c in ALLOW_CMDS]
 IMPORTS = [f"@{KIT}/rules.md", f"@{KIT}/agent-notes/claude.md"]
-PATHS = {"claude": [".claude/skills/ob-*/", ".claude/agents/ob-*.md", ".claude/settings.local.json", "CLAUDE.local.md", ".mcp.json"],
+PATHS = {"claude": [".claude/skills/ob-*/", ".claude/agents/ob-*.md", ".claude/settings.local.json", "CLAUDE.local.md"],
          "codex": [".agents/skills/ob-*/", ".codex/hooks.json", ".codex/config.toml", ".codex/rules/openbravo.rules",
                    ".codex/agents/ob-*.toml"],
          "antigravity": [".agents/skills/ob-*/", ".agents/agents/ob-*.md", ".agents/rules/openbravo.md",
@@ -66,12 +66,17 @@ class Shared:
     idle: bool = False  # nothing to write now: only touched when an earlier install recorded entries in it
 
 
-def hook_command(agent, event, kit=f"$CLAUDE_PROJECT_DIR/{KIT}"):
+ASK_KIT_MISSING = ('echo "{\\"hookSpecificOutput\\": {\\"hookEventName\\": \\"PreToolUse\\", \\"permissionDecision\\": '
+                   '\\"ask\\", \\"permissionDecisionReason\\": \\"the kit is missing, so the browser guard cannot run: '
+                   'ask the developer\\"}}";')
+
+
+def hook_command(agent, event, kit=f"$CLAUDE_PROJECT_DIR/{KIT}", ask=False):
     """Hook command wrapped in sh: a missing kit (moved or deleted instance) must never block every tool call."""
     if re.search(r"[\"'`\\]|\$(?!CLAUDE_PROJECT_DIR/)", kit):
         raise ValueError(f"unsupported character in the instance path: {kit}")
     hook = f"{kit}/bin/ob_hook.py"
-    tail = ""
+    tail = f" {ASK_KIT_MISSING}" if ask and event == "pre" else ""  # allow-listed browser calls must not pass unguarded
     if agent == "antigravity":  # an empty PreToolUse reply denies there: answer "ask" when the kit is gone
         tail = ' echo "{\\"decision\\": \\"ask\\"}";' if event == "pre" else ' echo "{}";'
     return f"sh -c '[ -f \"{hook}\" ] && exec python3 \"{hook}\" {agent} {event};{tail} exit 0'"
@@ -80,6 +85,9 @@ def hook_command(agent, event, kit=f"$CLAUDE_PROJECT_DIR/{KIT}"):
 def local_paths(name):
     """The .git/info/exclude lines for one agent's files (relative to the instance root)."""
     return list(PATHS[name])
+
+
+MCP_JSON = ".mcp.json"  # a team file: excluded only while the kit has entries in it
 
 
 def is_tracked(path: Path) -> bool:
@@ -91,8 +99,8 @@ def is_tracked(path: Path) -> bool:
     return r.returncode == 0
 
 
-def git_exclude(ws: Path, paths):
-    """Add paths (relative to ws) to .git/info/exclude of the repo containing ws (if any). Returns the file or None."""
+def _exclude(ws: Path):
+    """(.git/info/exclude of the repo containing ws, ws's prefix inside that repo), or None."""
     def git(*args):
         r = subprocess.run(["git", "-C", str(ws), *args], capture_output=True, text=True)
         return r.stdout.strip() if r.returncode == 0 else None
@@ -101,7 +109,25 @@ def git_exclude(ws: Path, paths):
     if not top or not excl:
         return None
     excl = Path(excl) if Path(excl).is_absolute() else ws / excl
-    prefix = "" if Path(top).resolve() == ws.resolve() else str(ws.resolve().relative_to(Path(top).resolve())) + "/"
+    return excl, "" if Path(top).resolve() == ws.resolve() else str(ws.resolve().relative_to(Path(top).resolve())) + "/"
+
+
+def git_unexclude(ws: Path, path):
+    """Drop path's line from .git/info/exclude (what git_exclude added)."""
+    found = _exclude(ws)
+    if found and found[0].is_file():
+        excl, prefix = found
+        lines = excl.read_text().splitlines()
+        if f"/{prefix}{path}" in lines:
+            excl.write_text("\n".join(l for l in lines if l != f"/{prefix}{path}") + "\n")
+
+
+def git_exclude(ws: Path, paths):
+    """Add paths (relative to ws) to .git/info/exclude of the repo containing ws (if any). Returns the file or None."""
+    found = _exclude(ws)
+    if not found:
+        return None
+    excl, prefix = found
     lines = excl.read_text().splitlines() if excl.is_file() else []
     new = [w for w in (f"/{prefix}{p}" for p in paths) if w not in lines]
     if new:
@@ -249,7 +275,8 @@ def claude_mcp(ws, cfg):
         _prune(s, "mcpServers")
         return _dump(s) if s else None
 
-    hint = "\n".join(f"claude mcp add --scope local {n} -- {shlex.join([e['command'], *e['args']])}"
+    hint = "\n".join(f"claude mcp add --scope local -e PATH={shlex.quote(e['env']['PATH'])} {n} -- "
+                     f"{shlex.join([e['command'], *e['args']])}"
                      for n, e in want.items())
     return Shared(".mcp.json", False, lambda text, rec: edit(text, rec, want), lambda text, rec: edit(text, rec, {}),
                   hint, idle=not want)
@@ -259,7 +286,8 @@ def claude_settings(ws, cfg):
     on = browser_on(cfg)
     want = {}
     for ev, m, arg in CLAUDE_HOOKS + (BROWSER_HOOKS if on else []):
-        want.setdefault(ev, []).append({"matcher": m, "hooks": [{"type": "command", "command": hook_command("claude", arg)}]})
+        cmd = hook_command("claude", arg, ask=m == BROWSER_MATCHER)
+        want.setdefault(ev, []).append({"matcher": m, "hooks": [{"type": "command", "command": cmd}]})
     allow = ALLOW + (BROWSER_ALLOW if on else [])
 
     def edit(text, rec, add=True):
@@ -315,14 +343,23 @@ def codex_hooks(kit):
 
 
 def codex_conflicts(text):
-    """Lines (comments ignored) that already set [features] or [sandbox_workspace_write], in any TOML spelling."""
-    found = []
+    """Lines (comments ignored) that already set [features], [sandbox_workspace_write] or the kit's browser servers,
+    in any TOML spelling (also a key under a [mcp_servers] header)."""
+    found, table, table_bad = [], [], False
+    seg = lambda path: [x.strip().strip("\"'") for x in path.split(".")]
     for line in BLOCK.sub("", text).splitlines():
         code = re.sub(r"\s#.*$", "", line).strip()
-        m = re.match(r"\[\[?([^\]]+)\]", code) or re.match(r"([\w\"'.\s-]+?)\s*=", code)
-        segs = [seg.strip().strip("\"'") for seg in m.group(1).split(".")] if m else []
-        if any(seg in CODEX_TABLES for seg in segs) or any(
-                a == "mcp_servers" and b in ob_browser.SERVERS for a, b in zip(segs, segs[1:])):
+        head = re.match(r"\[\[?([^\]]+)\]", code)
+        m = head or re.match(r"([\w\"'.\s-]+?)\s*=", code)
+        if not m:
+            continue
+        own = seg(m.group(1))
+        full = own if head else table + own
+        bad = any(x in CODEX_TABLES for x in own) or (
+            not (not head and table_bad) and any(a == "mcp_servers" and b in ob_browser.SERVERS for a, b in zip(full, full[1:])))
+        if head:
+            table, table_bad = own, bad
+        if bad:
             found.append(line)
     return found
 
@@ -532,7 +569,7 @@ def install_agent(name, ws: Path, cfg: dict, allow_unguarded=False) -> tuple[boo
             entries[sh.rel] = rec
     man[name] = {"files": owned, "entries": entries}
     _save(ws, man)
-    git_exclude(ws, local_paths(name))
+    git_exclude(ws, local_paths(name) + [MCP_JSON for rel in entries if rel == MCP_JSON])
     if name in NEXT_STEPS:
         msgs.append(NEXT_STEPS[name].format(entries="\n".join(antigravity_entries(ws, cfg))))
     return True, msgs
@@ -611,6 +648,8 @@ def remove_agent(name, ws: Path, cfg: dict, remaining: set[str]) -> list[str]:
             msgs.append(f"{sh.rel} is tracked in git; remove the kit's entries by hand:\n{sh.hint}")
             continue
         _write(ws, sh.rel, sh.remove(p.read_text(), mine["entries"][sh.rel]))
+    if MCP_JSON in mine.get("entries", {}):
+        git_unexclude(ws, MCP_JSON)
     del man[name]
     _save(ws, man)
     return msgs

@@ -407,6 +407,15 @@ class AgentsTest(unittest.TestCase):
         self.assertEqual({ev: len(g) for ev, g in s["hooks"].items()}, {"PreToolUse": 1, "PostToolUse": 1, "SessionStart": 1})
         self.assertNotIn("enabledMcpjsonServers", self.js(ob_agents.MANIFEST)["claude"]["entries"][".claude/settings.local.json"])
         self.assertNotIn(".mcp.json", self.js(ob_agents.MANIFEST)["claude"]["entries"])
+        self.assertNotIn(".mcp.json", (self.ws / ".git/info/exclude").read_text())
+
+    def test_mcp_json_excluded_only_while_kit_uses_it(self):
+        self.browser()
+        self.install("claude")
+        excl = lambda: (self.ws / ".git/info/exclude").read_text()
+        self.assertIn("/.mcp.json", excl())
+        ob_agents.remove_agent("claude", self.ws, self.cfg, set())
+        self.assertNotIn(".mcp.json", excl())
 
     def test_claude_mcp_written_and_removed(self):
         self.browser()
@@ -472,7 +481,7 @@ class AgentsTest(unittest.TestCase):
         ok, out = self.install("claude")
         self.assertTrue(ok)  # the browser is optional: the rest of Claude's layer is installed
         self.assertIn(".mcp.json is tracked in git", out)
-        self.assertIn("claude mcp add --scope local ob-browser -- /opt/node/bin/npx -y", out)
+        self.assertIn("claude mcp add --scope local -e PATH=/opt/node/bin:/usr/local/bin:/usr/bin:/bin ob-browser -- /opt/node/bin/npx -y", out)
         self.assertEqual(self.js(".mcp.json"), {"mcpServers": {}})
 
     def test_user_playwright_untouched(self):
@@ -541,6 +550,27 @@ class AgentsTest(unittest.TestCase):
                      'mcp_servers.ob-browser.command = "x"\n'):
             self.assertTrue(ob_agents.codex_conflicts(text), text)
         self.assertFalse(ob_agents.codex_conflicts('[mcp_servers.mine]\ncommand = "x"\n'))
+
+    def test_codex_nested_spellings_conflict(self):
+        for text in ('[mcp_servers]\nob-browser = { command = "x" }\n', '[mcp_servers]\n"ob-browser".command = "x"\n',
+                     "[mcp_servers]\n'ob-pos-browser' = {}\n"):
+            self.assertEqual(len(ob_agents.codex_conflicts(text)), 1, text)
+        self.assertEqual(ob_agents.codex_conflicts('[mcp_servers]\nmine = {}\n[other]\nob-browser = 1\n'), [])
+        self.assertEqual(len(ob_agents.codex_conflicts('[mcp_servers.ob-browser]\ncommand = "x"\n')), 1)
+
+    def test_browser_hook_asks_when_kit_missing(self):
+        self.browser()
+        self.install("claude")
+        groups = self.js(".claude/settings.local.json")["hooks"]
+        shutil.rmtree(self.ws / ".openbravo-kit/bin")
+        run = lambda g: subprocess.run(["sh", "-c", g["hooks"][0]["command"].replace(
+            "$CLAUDE_PROJECT_DIR", str(self.ws))], capture_output=True, text=True).stdout
+        by = {g["matcher"]: g for g in groups["PreToolUse"]}
+        out = json.loads(run(by[ob_agents.BROWSER_MATCHER]))["hookSpecificOutput"]
+        self.assertEqual((out["hookEventName"], out["permissionDecision"]), ("PreToolUse", "ask"))
+        self.assertEqual(run(by["Edit|Write|MultiEdit|NotebookEdit|Bash"]), "")
+        post = [g for g in groups["PostToolUse"] if g["matcher"] == ob_agents.BROWSER_MATCHER][0]
+        self.assertEqual(run(post), "")
 
     def test_codex_block_has_browser(self):
         self.browser(codex_unguarded=True)
