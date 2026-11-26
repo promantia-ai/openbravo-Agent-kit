@@ -112,6 +112,11 @@ def _exclude(ws: Path):
     return excl, "" if Path(top).resolve() == ws.resolve() else str(ws.resolve().relative_to(Path(top).resolve())) + "/"
 
 
+def _excluded(ws: Path, path):
+    found = _exclude(ws)
+    return bool(found and found[0].is_file() and f"/{found[1]}{path}" in found[0].read_text().splitlines())
+
+
 def git_unexclude(ws: Path, path):
     """Drop path's line from .git/info/exclude (what git_exclude added)."""
     found = _exclude(ws)
@@ -357,6 +362,8 @@ def codex_conflicts(text):
         full = own if head else table + own
         bad = any(x in CODEX_TABLES for x in own) or (
             not (not head and table_bad) and any(a == "mcp_servers" and b in ob_browser.SERVERS for a, b in zip(full, full[1:])))
+        if not head and full[-1] == "mcp_servers":  # mcp_servers = { "ob-browser" = {...} }
+            bad = bad or any(re.search(rf"(?<![\w-]){n}(?![\w-])", code[m.end():]) for n in ob_browser.SERVERS)
         if head:
             table, table_bad = own, bad
         if bad:
@@ -567,6 +574,8 @@ def install_agent(name, ws: Path, cfg: dict, allow_unguarded=False) -> tuple[boo
             rec = mine["entries"].get(sh.rel, {})
             _write(ws, sh.rel, sh.add(_read(ws / sh.rel), rec))
             entries[sh.rel] = rec
+    if MCP_JSON in entries and "excluded" not in entries[MCP_JSON]:  # did the kit add the line, or was it the user's?
+        entries[MCP_JSON]["excluded"] = not _excluded(ws, MCP_JSON)
     man[name] = {"files": owned, "entries": entries}
     _save(ws, man)
     git_exclude(ws, local_paths(name) + [MCP_JSON for rel in entries if rel == MCP_JSON])
@@ -648,7 +657,7 @@ def remove_agent(name, ws: Path, cfg: dict, remaining: set[str]) -> list[str]:
             msgs.append(f"{sh.rel} is tracked in git; remove the kit's entries by hand:\n{sh.hint}")
             continue
         _write(ws, sh.rel, sh.remove(p.read_text(), mine["entries"][sh.rel]))
-    if MCP_JSON in mine.get("entries", {}):
+    if mine.get("entries", {}).get(MCP_JSON, {}).get("excluded"):
         git_unexclude(ws, MCP_JSON)
     del man[name]
     _save(ws, man)

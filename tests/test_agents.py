@@ -551,6 +551,20 @@ class AgentsTest(unittest.TestCase):
             self.assertTrue(ob_agents.codex_conflicts(text), text)
         self.assertFalse(ob_agents.codex_conflicts('[mcp_servers.mine]\ncommand = "x"\n'))
 
+    def test_users_own_mcp_exclude_line_survives(self):
+        excl = self.ws / ".git/info/exclude"
+        excl.write_text(excl.read_text() + "/.mcp.json\n")
+        self.browser()
+        self.install("claude")
+        self.install("claude")
+        ob_agents.remove_agent("claude", self.ws, self.cfg, set())
+        self.assertIn("/.mcp.json", excl.read_text().splitlines())
+
+    def test_codex_inline_mcp_servers_conflict(self):
+        for text in ('mcp_servers = { "ob-browser" = { command = "x" } }\n', "mcp_servers = { ob-pos-browser = {} }\n"):
+            self.assertEqual(len(ob_agents.codex_conflicts(text)), 1, text)
+        self.assertEqual(ob_agents.codex_conflicts('mcp_servers = { mine = {} }\n'), [])
+
     def test_codex_nested_spellings_conflict(self):
         for text in ('[mcp_servers]\nob-browser = { command = "x" }\n', '[mcp_servers]\n"ob-browser".command = "x"\n',
                      "[mcp_servers]\n'ob-pos-browser' = {}\n"):
