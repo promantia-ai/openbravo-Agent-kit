@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ob_agents  # noqa: E402
+import ob_browser  # noqa: E402
 import ob_index  # noqa: E402
 import ob_instance  # noqa: E402
 
@@ -642,6 +643,8 @@ def main(argv=None):
     arch = Path(a.docs) if a.docs else (ws / "docs/ob/architecture.md" if ws else None)
     if arch:
         write_architecture(arch, render_architecture(mods, cfg))
+    if ob:
+        cfg.setdefault("browser", {})["pos"] = ob_browser.decide(ob, arch or out / "architecture.md")
     cfg_file.write_text(json.dumps(cfg, indent=2))
     if ws and (ws / ob_agents.MANIFEST).is_file():  # the installed agents' role-dependent entries follow the new roles
         try:

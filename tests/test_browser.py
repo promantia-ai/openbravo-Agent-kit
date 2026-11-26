@@ -9,6 +9,7 @@ from unittest import mock
 BIN = Path(__file__).resolve().parent.parent / "template/kit/bin"
 sys.path.insert(0, str(BIN))
 import ob_browser  # noqa: E402
+import ob_scan  # noqa: E402
 
 CTX = "## Project context\n### Local data and test setup\n- POS browser: {}\n"
 MODULE_XML = ('<?xml version="1.0"?><data><AD_MODULE><AD_MODULE_ID>0</AD_MODULE_ID><JAVAPACKAGE>org.openbravo</JAVAPACKAGE>'
@@ -118,6 +119,24 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(ob_browser.browser_install_cmd("pos", "n"), ["n", "-y", "playwright@1.38.1", "install", "chromium"])
         self.assertEqual(ob_browser.browser_dry_run_cmd("backoffice", "n"),
                          ["n", "-y", "playwright@1.66.0-alpha-2026-11-18", "install", "--dry-run", "chromium"])
+
+
+class ScanRecordsChoiceTest(unittest.TestCase):
+    def test_scan_records_pos_choice(self):
+        import json
+        t = Path(tempfile.mkdtemp())
+        ob = fake_ob(t, "window.openDatabase(")
+        custom = t / "custom"
+        custom.mkdir()
+        out = t / "ws/.openbravo-kit"
+        write(out / "config.json", json.dumps({"browser": {"enabled": True}}))
+        scan = lambda: ob_scan.main(["--custom", str(custom), "--openbravo", str(ob), "--out", str(out), "--no-runtime"])
+        scan()
+        b = json.loads((out / "config.json").read_text())["browser"]
+        self.assertEqual((b["pos"]["choice"], b["pos"]["ob_version"], b["enabled"]), ("old", "PR19Q3.4", True))
+        write(ob / "modules/org.openbravo.mobile.core/web/org.openbravo.mobile.core/source/data/ob-dal.js", "indexedDB.open('a');")
+        scan()
+        self.assertEqual(json.loads((out / "config.json").read_text())["browser"]["pos"]["choice"], "current")
 
 
 if __name__ == "__main__":
