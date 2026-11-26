@@ -440,6 +440,14 @@ def cmd_mode(cfg, a):
     if cfg.get("instance"):
         cfg["tomcat"] = ob_instance.runtime(cfg, cfg["instance"])
     save_cfg(cfg)
+    ws = HERE.parent
+    if (ws / ".openbravo-kit/run/installed.json").is_file():  # the browser's allowed origin follows the port
+        import ob_agents  # local: ob_agents imports ob_browser, which imports this module
+        try:
+            for msg in ob_agents.refresh(ws, cfg):
+                print(msg)
+        except PermissionError:
+            print("rerun install.py from your terminal to update Codex's files")
     print(f"server_mode = {want}.")
     if want == "eclipse":
         print("Next: start the server in Eclipse (Debug), then `python3 .openbravo-kit/bin/ob_eclipse.py verify`. "

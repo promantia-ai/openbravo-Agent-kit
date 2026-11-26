@@ -393,5 +393,175 @@ class AgentsTest(unittest.TestCase):
         self.assertEqual(json.loads(reg.read_text()), [])
 
 
+    # ---- browser servers
+    def browser(self, **kw):
+        self.cfg["browser"] = {"enabled": True, "npx": "/opt/node/bin/npx", "pos": {"choice": "old"},
+                               "pos_executable": "/opt/pw/chrome-old", "backoffice_executable": "/opt/pw/chrome", **kw}
+
+    def test_browser_off_writes_nothing(self):
+        self.install("claude")
+        self.assertFalse((self.ws / ".mcp.json").exists())
+        s = self.js(".claude/settings.local.json")
+        self.assertNotIn("enabledMcpjsonServers", s)
+        self.assertFalse([a for a in s["permissions"]["allow"] if a.startswith("mcp__")])
+        self.assertEqual({ev: len(g) for ev, g in s["hooks"].items()}, {"PreToolUse": 1, "PostToolUse": 1, "SessionStart": 1})
+        self.assertNotIn("enabledMcpjsonServers", self.js(ob_agents.MANIFEST)["claude"]["entries"][".claude/settings.local.json"])
+        self.assertNotIn(".mcp.json", self.js(ob_agents.MANIFEST)["claude"]["entries"])
+
+    def test_claude_mcp_written_and_removed(self):
+        self.browser()
+        (self.ws / ".mcp.json").write_text(json.dumps({"mcpServers": {"mine": {"command": "x"}}}))
+        self.install("claude")
+        m = self.js(".mcp.json")["mcpServers"]
+        self.assertEqual(set(m), {"mine", "ob-browser", "ob-pos-browser"})
+        self.assertEqual(m["ob-browser"]["command"], "/opt/node/bin/npx")
+        s = self.js(".claude/settings.local.json")
+        self.assertEqual(s["enabledMcpjsonServers"], ["ob-browser", "ob-pos-browser"])
+        self.assertIn("mcp__ob-browser__browser_navigate", s["permissions"]["allow"])
+        self.assertNotIn("mcp__ob-browser__browser_evaluate", s["permissions"]["allow"])
+        for ev in ("PreToolUse", "PostToolUse"):
+            self.assertIn(ob_agents.BROWSER_MATCHER, [g.get("matcher") for g in s["hooks"][ev]])
+        first = {r: (self.ws / r).read_bytes() for r in (".mcp.json", ".claude/settings.local.json")}
+        self.install("claude")
+        self.assertEqual(first, {r: (self.ws / r).read_bytes() for r in first})
+        ob_agents.remove_agent("claude", self.ws, self.cfg, set())
+        self.assertEqual(self.js(".mcp.json"), {"mcpServers": {"mine": {"command": "x"}}})
+        self.assertFalse((self.ws / ".claude/settings.local.json").exists())
+
+    def test_claude_mcp_file_deleted_when_only_kit(self):
+        self.browser()
+        self.install("claude")
+        ob_agents.remove_agent("claude", self.ws, self.cfg, set())
+        self.assertFalse((self.ws / ".mcp.json").exists())
+
+    def test_pos_server_only_when_old(self):
+        self.browser(pos={"choice": "current"})
+        self.assertEqual(list(ob_agents.browser_servers(self.cfg)), ["ob-browser"])
+        self.browser(pos={"choice": "none"})
+        self.assertEqual(list(ob_agents.browser_servers(self.cfg)), ["ob-browser"])
+        self.browser(pos_executable="")
+        self.assertEqual(list(ob_agents.browser_servers(self.cfg)), ["ob-browser"])
+        self.browser()
+        self.assertEqual(list(ob_agents.browser_servers(self.cfg)), ["ob-browser", "ob-pos-browser"])
+        self.cfg["browser"]["enabled"] = False
+        self.assertEqual(ob_agents.browser_servers(self.cfg), {})
+
+    def test_disable_removes_kit_entries_only(self):
+        self.browser()
+        (self.ws / ".mcp.json").write_text(json.dumps({"mcpServers": {"mine": {"command": "x"}}}))
+        self.install("claude")
+        self.cfg["browser"]["enabled"] = False
+        ob_agents.refresh(self.ws, self.cfg)
+        self.assertEqual(list(self.js(".mcp.json")["mcpServers"]), ["mine"])
+        s = self.js(".claude/settings.local.json")
+        self.assertNotIn("enabledMcpjsonServers", s)
+        self.assertFalse([a for a in s["permissions"]["allow"] if a.startswith("mcp__")])
+        self.assertEqual({ev: len(g) for ev, g in s["hooks"].items()}, {"PreToolUse": 1, "PostToolUse": 1, "SessionStart": 1})
+
+    def test_user_server_with_kit_name_is_not_overwritten(self):
+        self.browser()
+        (self.ws / ".mcp.json").write_text(json.dumps({"mcpServers": {"ob-browser": {"command": "mine"}}}))
+        ok, out = self.install("claude")
+        self.assertTrue(ok)
+        self.assertIn("already defines ob-browser", out)
+        self.assertEqual(self.js(".mcp.json")["mcpServers"]["ob-browser"], {"command": "mine"})
+
+    def test_tracked_mcp_json_refused(self):
+        self.browser()
+        self.commit(".mcp.json", '{"mcpServers": {}}\n')
+        ok, out = self.install("claude")
+        self.assertTrue(ok)  # the browser is optional: the rest of Claude's layer is installed
+        self.assertIn(".mcp.json is tracked in git", out)
+        self.assertIn("claude mcp add --scope local ob-browser -- /opt/node/bin/npx -y", out)
+        self.assertEqual(self.js(".mcp.json"), {"mcpServers": {}})
+
+    def test_user_playwright_untouched(self):
+        claude_json = self.home / ".claude.json"
+        claude_json.write_text('{"mcpServers": {"playwright": {"command": "npx"}}}\n')
+        before = claude_json.read_bytes()
+        self.browser()
+        self.install("claude")
+        ob_agents.remove_agent("claude", self.ws, self.cfg, set())
+        self.assertEqual(claude_json.read_bytes(), before)
+
+    def test_upgrade_old_matcher_gets_browser_group(self):
+        self.install("claude")
+        self.browser()
+        s = self.js(".claude/settings.local.json")
+        old = {"matcher": "Edit|Write|Bash", "hooks": s["hooks"]["PreToolUse"][0]["hooks"]}  # an older kit's matcher
+        s["hooks"]["PreToolUse"] = [old]
+        (self.ws / ".claude/settings.local.json").write_text(json.dumps(s))
+        self.install("claude")
+        pre = self.js(".claude/settings.local.json")["hooks"]["PreToolUse"]
+        self.assertEqual([g["matcher"] for g in pre],
+                         ["Edit|Write|MultiEdit|NotebookEdit|Bash", ob_agents.BROWSER_MATCHER])
+        cmds = [(g["matcher"], h["command"]) for g in pre for h in g["hooks"]]
+        self.assertEqual(len(cmds), len(set(cmds)))
+
+    def test_upgrade_from_single_group_keeps_user_hooks(self):
+        self.install("claude")
+        self.browser()
+        s = self.js(".claude/settings.local.json")
+        s["hooks"]["PreToolUse"].insert(0, {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo hi"}]})
+        (self.ws / ".claude/settings.local.json").write_text(json.dumps(s))
+        self.install("claude")
+        pre = self.js(".claude/settings.local.json")["hooks"]["PreToolUse"]
+        self.assertEqual([g["matcher"] for g in pre],
+                         ["Bash", "Edit|Write|MultiEdit|NotebookEdit|Bash", ob_agents.BROWSER_MATCHER])
+
+    def test_refresh_follows_port(self):
+        self.browser()
+        self.install("claude")
+        self.assertIn("http://localhost:8080", self.read(".mcp.json"))
+        conf = self.t / "tomcat/conf"
+        conf.mkdir(parents=True)
+        (conf / "server.xml").write_text('<Server><Connector port="8090" protocol="HTTP/1.1"/></Server>')
+        ob_agents.refresh(self.ws, self.cfg)
+        args = self.js(".mcp.json")["mcpServers"]["ob-browser"]["args"]
+        self.assertEqual(args[args.index("--allowed-origins") + 1], "http://localhost:8090")
+
+    def test_mode_switch_refreshes(self):
+        import ob_deploy
+        from argparse import Namespace
+        self.install("claude")
+        calls = []
+        old = (ob_deploy.HERE, ob_deploy.live_runtime, ob_agents.refresh)
+        ob_deploy.HERE = self.ws / ".openbravo-kit"
+        ob_deploy.live_runtime = lambda c: {"owner": "standalone", "kit_tomcat_running": False,
+                                            "eclipse_server_running": False}
+        ob_agents.refresh = lambda ws, cfg: calls.append((ws, cfg["server_mode"])) or []
+        try:
+            self.assertEqual(ob_deploy.cmd_mode(dict(self.cfg), Namespace(mode="eclipse")), 0)
+        finally:
+            ob_deploy.HERE, ob_deploy.live_runtime, ob_agents.refresh = old
+        self.assertEqual(calls, [(self.ws, "eclipse")])
+
+    def test_codex_user_ob_browser_table_conflicts(self):
+        for text in ('[mcp_servers.ob-browser]\ncommand = "x"\n', '[mcp_servers."ob-pos-browser"]\ncommand = "x"\n',
+                     'mcp_servers.ob-browser.command = "x"\n'):
+            self.assertTrue(ob_agents.codex_conflicts(text), text)
+        self.assertFalse(ob_agents.codex_conflicts('[mcp_servers.mine]\ncommand = "x"\n'))
+
+    def test_codex_block_has_browser(self):
+        self.browser(codex_unguarded=True)
+        ok, out = self.install("codex")
+        self.assertTrue(ok, out)
+        t = self.read(".codex/config.toml")
+        self.assertIn("[mcp_servers.ob-browser]", t)
+        self.assertIn("[mcp_servers.ob-pos-browser]", t)
+        self.assertIn('env_vars = ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"]', t)
+        self.assertIn('PATH = "/opt/node/bin:', t)
+        self.assertEqual(t.count("# >>> openbravo-kit"), 1)
+        self.install("codex")  # a second install: the block is replaced, not repeated, and no conflict with itself
+        self.assertEqual(self.read(".codex/config.toml"), t)
+        ob_agents.remove_agent("codex", self.ws, self.cfg, set())
+        self.assertFalse((self.ws / ".codex/config.toml").exists())
+
+    def test_codex_no_browser_by_default(self):
+        self.browser()
+        self.install("codex")
+        self.assertNotIn("mcp_servers", self.read(".codex/config.toml"))
+
+
 if __name__ == "__main__":
     unittest.main()

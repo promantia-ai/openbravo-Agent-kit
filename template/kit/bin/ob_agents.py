@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shlex
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ob_browser  # noqa: E402
 import ob_instance  # noqa: E402
 from ob_hook import ALLOW_CMDS, HOOK_FILES, KIT, PROMPT_CMDS  # noqa: E402
 
@@ -32,9 +34,12 @@ CODEX_TABLES = ("features", "sandbox_workspace_write")
 CLAUDE_HOOKS = [("PreToolUse", "Edit|Write|MultiEdit|NotebookEdit|Bash", "pre"),
                 ("PostToolUse", "Edit|Write|MultiEdit|Bash", "post"),
                 ("SessionStart", "startup|resume", "session")]  # reminds until /ob-start is finished
+BROWSER_MATCHER = "mcp__ob-browser__.*|mcp__ob-pos-browser__.*"
+BROWSER_HOOKS = [("PreToolUse", BROWSER_MATCHER, "pre"), ("PostToolUse", BROWSER_MATCHER, "post")]
+BROWSER_ALLOW = [f"mcp__{s}__{t}" for s in ob_browser.SERVERS for t in sorted(ob_browser.SAFE)]
 ALLOW = [f"Bash({' '.join(c)}:*)" for c in ALLOW_CMDS]
 IMPORTS = [f"@{KIT}/rules.md", f"@{KIT}/agent-notes/claude.md"]
-PATHS = {"claude": [".claude/skills/ob-*/", ".claude/agents/ob-*.md", ".claude/settings.local.json", "CLAUDE.local.md"],
+PATHS = {"claude": [".claude/skills/ob-*/", ".claude/agents/ob-*.md", ".claude/settings.local.json", "CLAUDE.local.md", ".mcp.json"],
          "codex": [".agents/skills/ob-*/", ".codex/hooks.json", ".codex/config.toml", ".codex/rules/openbravo.rules",
                    ".codex/agents/ob-*.toml"],
          "antigravity": [".agents/skills/ob-*/", ".agents/agents/ob-*.md", ".agents/rules/openbravo.md",
@@ -58,6 +63,7 @@ class Shared:
     add: Callable[[str | None, dict], str]  # (current text, manifest record to update) -> new text
     remove: Callable[[str, dict], str | None]  # None = nothing of the user's left: delete the file
     hint: str  # what to add by hand when the file cannot be written
+    idle: bool = False  # nothing to write now: only touched when an earlier install recorded entries in it
 
 
 def hook_command(agent, event, kit=f"$CLAUDE_PROJECT_DIR/{KIT}"):
@@ -166,23 +172,26 @@ def _dump(d):
 
 
 def set_hooks(hooks: dict, want: dict):
-    """Leave exactly the kit hook groups in want (event -> group); user groups untouched, groups we emptied dropped."""
+    """Leave exactly the kit hook groups in want (event -> list of groups), matched by (matcher, command); user groups
+    untouched, groups we emptied dropped."""
     for ev in list(hooks):
-        keep = want[ev]["hooks"][0]["command"] if ev in want else None
+        keep = {(g.get("matcher"), g["hooks"][0]["command"]) for g in want.get(ev, [])}
         groups = []
         for g in hooks[ev]:
             old = g.get("hooks", [])
-            hs = [h for h in old if MARK not in str(h.get("command", "")) or h.get("command") == keep]
+            hs = [h for h in old if MARK not in str(h.get("command", "")) or (g.get("matcher"), h.get("command")) in keep]
             if hs or not old:
                 groups.append(g if hs == old else dict(g, hooks=hs))
         if groups or not hooks[ev]:
             hooks[ev] = groups
         else:
             del hooks[ev]
-    for ev, group in want.items():
-        cmd = group["hooks"][0]["command"]
-        if not any(h.get("command") == cmd for g in hooks.get(ev, []) for h in g.get("hooks", [])):
-            hooks.setdefault(ev, []).append(group)
+    for ev, groups in want.items():
+        for group in groups:
+            cmd = group["hooks"][0]["command"]
+            if not any(h.get("command") == cmd for g in hooks.get(ev, []) if g.get("matcher") == group.get("matcher")
+                       for h in g.get("hooks", [])):
+                hooks.setdefault(ev, []).append(group)
 
 
 def set_list(lst: list, want: list, rec: list, adopt=False):
@@ -207,23 +216,70 @@ def _prune(d: dict, *keys):
         del d[keys[0]]
 
 
+def browser_on(cfg):
+    return bool((cfg.get("browser") or {}).get("enabled"))
+
+
+def browser_servers(cfg) -> dict:
+    """name -> MCP server entry; {} unless the browser is on. The POS one only for the old Chromium."""
+    b = cfg.get("browser") or {}
+    if not b.get("enabled") or not b.get("npx"):
+        return {}
+    out = {"ob-browser": ob_browser.server_entry(cfg, "backoffice", b["npx"])}
+    if (b.get("pos") or {}).get("choice") == "old" and b.get("pos_executable"):
+        out["ob-pos-browser"] = ob_browser.server_entry(cfg, "pos", b["npx"])
+    return out
+
+
+def claude_mcp(ws, cfg):
+    """.mcp.json: the kit's browser servers (recorded by name) beside the developer's own."""
+    want = browser_servers(cfg)
+
+    def edit(text, rec, want):
+        s = _json(text)
+        srv = s.setdefault("mcpServers", {})
+        mine = rec.get("servers", [])
+        clash = [n for n in want if n in srv and n not in mine]
+        if clash:
+            raise Conflict(f"it already defines {', '.join(clash)}. Rename or remove your server")
+        for n in mine:
+            srv.pop(n, None)
+        srv.update(want)
+        rec["servers"] = list(want)
+        _prune(s, "mcpServers")
+        return _dump(s) if s else None
+
+    hint = "\n".join(f"claude mcp add --scope local {n} -- {shlex.join([e['command'], *e['args']])}"
+                     for n, e in want.items())
+    return Shared(".mcp.json", False, lambda text, rec: edit(text, rec, want), lambda text, rec: edit(text, rec, {}),
+                  hint, idle=not want)
+
+
 def claude_settings(ws, cfg):
-    want = {ev: {"matcher": m, "hooks": [{"type": "command", "command": hook_command("claude", arg)}]}
-            for ev, m, arg in CLAUDE_HOOKS}
+    on = browser_on(cfg)
+    want = {}
+    for ev, m, arg in CLAUDE_HOOKS + (BROWSER_HOOKS if on else []):
+        want.setdefault(ev, []).append({"matcher": m, "hooks": [{"type": "command", "command": hook_command("claude", arg)}]})
+    allow = ALLOW + (BROWSER_ALLOW if on else [])
 
     def edit(text, rec, add=True):
         s, adopt = _json(text), add and not rec
         perms = s.setdefault("permissions", {})
-        set_list(perms.setdefault("allow", []), ALLOW if add else [], rec.setdefault("allow", []), adopt)
+        set_list(perms.setdefault("allow", []), allow if add else [], rec.setdefault("allow", []), adopt)
         set_list(perms.setdefault("additionalDirectories", []), claude_dirs(ws, cfg) if add else [],
                  rec.setdefault("additionalDirectories", []), adopt)
+        if on or "enabledMcpjsonServers" in rec:  # untouched (and unrecorded) while the browser was never on
+            set_list(s.setdefault("enabledMcpjsonServers", []), list(browser_servers(cfg)) if add else [],
+                     rec.setdefault("enabledMcpjsonServers", []), adopt)
         set_hooks(s.setdefault("hooks", {}), want if add else {})
-        for keys in (("permissions", "allow"), ("permissions", "additionalDirectories"), ("hooks",)):
+        for keys in (("permissions", "allow"), ("permissions", "additionalDirectories"), ("hooks",),
+                     ("enabledMcpjsonServers",)):
             _prune(s, *keys)
         return _dump(s) if s or add else None
 
     return Shared(".claude/settings.local.json", True, edit, lambda text, rec: edit(text, rec, add=False),
-                  _dump({"permissions": {"allow": ALLOW}, "hooks": {ev: [g] for ev, g in want.items()}}))
+                  _dump({"permissions": {"allow": allow}, "hooks": want,
+                                                         **({"enabledMcpjsonServers": list(browser_servers(cfg))} if on else {})}))
 
 
 def claude_imports(ws):
@@ -245,7 +301,7 @@ def claude_imports(ws):
 
 
 def codex_hooks(kit):
-    want = {ev: {"hooks": [{"type": "command", "command": hook_command("codex", arg, kit)}]}
+    want = {ev: [{"hooks": [{"type": "command", "command": hook_command("codex", arg, kit)}]}]
             for ev, arg in (("PreToolUse", "pre"), ("PostToolUse", "post"), ("SessionStart", "session"))}
 
     def edit(text, want):
@@ -255,7 +311,7 @@ def codex_hooks(kit):
         return _dump(s) if s or want else None
 
     return Shared(".codex/hooks.json", True, lambda text, rec: edit(text, want), lambda text, rec: edit(text, {}),
-                  _dump({"hooks": {ev: [g] for ev, g in want.items()}}))
+                  _dump({"hooks": want}))
 
 
 def codex_conflicts(text):
@@ -264,15 +320,23 @@ def codex_conflicts(text):
     for line in BLOCK.sub("", text).splitlines():
         code = re.sub(r"\s#.*$", "", line).strip()
         m = re.match(r"\[\[?([^\]]+)\]", code) or re.match(r"([\w\"'.\s-]+?)\s*=", code)
-        if m and any(seg.strip().strip("\"'") in CODEX_TABLES for seg in m.group(1).split(".")):
+        segs = [seg.strip().strip("\"'") for seg in m.group(1).split(".")] if m else []
+        if any(seg in CODEX_TABLES for seg in segs) or any(
+                a == "mcp_servers" and b in ob_browser.SERVERS for a, b in zip(segs, segs[1:])):
             found.append(line)
     return found
 
 
 def codex_block(ws, cfg):
     roots = ", ".join(json.dumps(r) for r in writable_roots(ws, cfg))
+    tables = ""
+    if (cfg.get("browser") or {}).get("codex_unguarded"):  # unproven guard on Codex: only on --allow-unguarded
+        for n, e in browser_servers(cfg).items():
+            tables += (f"\n[mcp_servers.{n}]\ncommand = {json.dumps(e['command'])}\nargs = {json.dumps(e['args'])}\n"
+                       f"env = {{ PATH = {json.dumps(e['env']['PATH'])} }}\n"
+                       'env_vars = ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"]\n')
     return (f"{BEGIN}\n[features]\nhooks = true\n\n[sandbox_workspace_write]\nwritable_roots = [{roots}]\n"
-            f"network_access = true\n{END}\n")
+            f"network_access = true\n{tables}{END}\n")
 
 
 def codex_config(ws, cfg):
@@ -327,7 +391,7 @@ def _tree(src: Path, dest: str):
 def shared_files(name, ws: Path, cfg) -> list[Shared]:
     """The files one agent shares with the developer (needs no template/: removal also runs from an installed kit)."""
     kit = str(ws / KIT)
-    return {"claude": [claude_settings(ws, cfg), claude_imports(ws)],
+    return {"claude": [claude_settings(ws, cfg), claude_imports(ws), claude_mcp(ws, cfg)],
             "codex": [codex_hooks(kit), codex_config(ws, cfg)],
             "antigravity": [antigravity_hooks(kit)]}[name]
 
@@ -429,6 +493,7 @@ def install_agent(name, ws: Path, cfg: dict, allow_unguarded=False) -> tuple[boo
     files, shared = kit_files(name), shared_files(name, ws, cfg)
     man = _load(ws)
     mine = man.get(name, {"files": {}, "entries": {}})
+    shared = [sh for sh in shared if not sh.idle or sh.rel in mine["entries"]]
     msgs, blocked = [], set()
     for sh in shared:
         p, why = ws / sh.rel, ""
@@ -503,8 +568,8 @@ def refresh(ws: Path, cfg: dict) -> list[str]:
     ws = Path(ws).resolve()
     man, msgs = _load(ws), []
     try:
-        for agent, make in (("claude", claude_settings), ("codex", codex_config)):
-            sh = make(ws, cfg)
+        for agent, sh in [("claude", claude_settings(ws, cfg)), ("claude", claude_mcp(ws, cfg)),
+                          ("codex", codex_config(ws, cfg))]:
             p = ws / sh.rel
             if sh.rel not in man.get(agent, {}).get("entries", {}):
                 continue
