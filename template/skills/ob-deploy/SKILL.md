@@ -34,6 +34,9 @@ and rerun `python3 .openbravo-kit/bin/ob_scan.py --catalina-home <dir> --java-ho
    to eclipse, and refuses to go standalone while Eclipse's server runs). Never switch without asking.
 5. **After a restart**: `tomcat restart` already waits for the login page and prints new ERROR lines from `catalina.out`
    and `openbravo.log`. Report them; if they come from the changed module, fix and redeploy.
+   Browser available (`ob-browser`, POS: `ob-pos-browser`): after a restart or `sync-web`, reload and open the changed
+   screen; check it loads and the console has no new errors. Logged out: ask the user to log in in the window. No
+   browser or profile locked: tell the user to reload and look.
 6. Report: the steps run, build result, whether the server is up, new errors, and what the user should click to see the change.
 
 Debugging: Tomcat starts with JPDA on port 8000 (config `tomcat.jpda_address`), so any IDE can attach a remote debugger.

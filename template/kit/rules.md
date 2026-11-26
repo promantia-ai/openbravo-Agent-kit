@@ -32,6 +32,12 @@ No helper agents available? Follow `.openbravo-kit/agents/ob-tracer.md` / `ob-re
 - Columns added to tables of other modules are named `EM_<PREFIX>_<NAME>`, where PREFIX is the owning module's DB prefix.
 - A core change is the last resort. Never edit core in place: produce a `.diff` stored in the custom repo, explain why no extension point works, and flag it in the PR.
 
+## The agent's browser (only when the kit set one up)
+- Use only `ob-browser` (backoffice) and `ob-pos-browser` (POS, under `/web/org.openbravo.retail.posterminal/`): they are guarded. Never another browser tool.
+- Never type a password. On a login page or a logged-out session, ask the user to log in in the browser window and go on after.
+- This instance only: `http://localhost:<port>/<context>`; other URLs are refused. A click or key that reads like a process or commit (Complete, Process, Post, Void, Pay, Sync, popup OK) asks the user; don't reword to get around it.
+- Screenshots land in the browser's output folder; copy the ones that matter into `docs/ob/changes/<ticket>-<slug>/`.
+
 ## Never without asking
 A hook asks the user before these run; don't try to get around it (no rewording, no wrapping in scripts). Say why the command is needed first.
 - Deleting files: `rm -r`/`rm -f`, `find -delete`.

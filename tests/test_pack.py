@@ -148,6 +148,24 @@ class TextNeutral(unittest.TestCase):
             bad += [f"{rel}: {w}" for w in self.BAD if any(w in x for x in texts)]
         self.assertEqual(bad, [])
 
+    def test_skills_mention_browser(self):
+        sk = ROOT / "template/skills"
+        for name in ("ob-start", "ob-debug", "ob-deploy", "ob-customize"):
+            t = (sk / name / "SKILL.md").read_text()
+            self.assertIn("ob-browser", t, name)
+            self.assertNotRegex(t, r"(?<![-\w])playwright(?![-\w])", name)
+        start = (sk / "ob-start/SKILL.md").read_text()
+        for w in ("ob-pos-browser", "browser login-done", "POS browser:", "org.openbravo.retail.posterminal"):
+            self.assertIn(w, start)
+        rules = (ROOT / "template/kit/rules.md").read_text()
+        for w in ("password", "ob-browser", "ob-pos-browser"):
+            self.assertIn(w, rules)
+        for n in ("codex", "antigravity"):
+            self.assertIn("browser", (ROOT / f"template/kit/agent-notes/{n}.md").read_text().lower(), n)
+        readme = (ROOT / "README.md").read_text()
+        for w in ("--browser", "node 20", "profile lock", "login-done", "--allow-unguarded", "WebSQL"):
+            self.assertIn(w, readme)
+
     def test_skills_have_frontmatter(self):
         for f in (ROOT / "template/skills").glob("ob-*/SKILL.md"):
             head = f.read_text().split("---")[1]

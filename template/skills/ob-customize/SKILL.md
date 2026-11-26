@@ -45,7 +45,9 @@ how to test the scenario · upgrade risk. Show a short summary and the path. Don
 
 ## 6. Render, review, record
 - Web files are synced into the running app as you edit (the hook says reload or restart). When the change is complete,
-  run `/ob-deploy`, then exercise the scenario in the backoffice or POS (or tell the user exactly what to click).
+  run `/ob-deploy`, then exercise the scenario in `ob-browser` (POS: `ob-pos-browser`) and take screenshots (before the
+  change when it can still be reproduced, and after), copying them into `docs/ob/changes/<ticket>-<slug>/`. Steps that
+  complete or process a document ask the user first. No browser, logged out or profile locked: tell the user exactly what to click.
 - Run the `ob-reviewer` helper agent on the change (or follow `.openbravo-kit/agents/ob-reviewer.md` yourself); fix what it finds or explain why not.
 - Write `docs/ob/changes/<ticket>-<slug>/implementation.md`: files changed per repo, AD exported, commands run and their
   result, test result, review findings, follow-ups. If a module's role changed, update its line in `module-roles.md`.

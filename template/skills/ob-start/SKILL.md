@@ -19,6 +19,7 @@ Check each item and show the list as done / to do. Start at the first "to do"; s
 | 3 | Module roles written | every custom module in module-map.md has a line in `module-roles.md` |
 | 4 | Environment healthy | `python3 .openbravo-kit/bin/ob_setup.py check` prints no Problems (or the user accepted the rest) |
 | 5 | Builds and runs | `python3 .openbravo-kit/bin/ob_deploy.py tomcat status` shows `running` and `live_webapp_exists` true, and the user has logged in once |
+| 5b | Agent's browser logged in (only when `browser.enabled` in config.json) | `ob_status.py` does not list it as open |
 | 6 | Project context recorded | every heading under "## Project context" in `docs/ob/architecture.md` has content or "n/a" |
 
 Before item 1: a **setup profile** is waiting when the user gave one (`/ob-start <file>`, in Codex `$ob-start <file>`) or
@@ -60,6 +61,15 @@ no Eclipse needed, any IDE can attach to port 8000) or **eclipse** (Eclipse's se
   read the summary, run the doctor again (it diagnoses JDK and missing-class errors) and fix the cause before going on.
 - Start: `ob_deploy.py tomcat start` (server_mode eclipse: the user starts it in Eclipse). Report
   the URL and any new ERROR lines. Ask the user to log in once and confirm it works; open the POS too if the project has one.
+- Agent's browser (only when `.openbravo-kit/config.json` has `browser.enabled`; otherwise skip): the user logs in once in
+  the browser window the agent drives; the agent never types a password.
+  1. Open `http://localhost:<port>/<context>/security/Login` with `ob-browser`, tell the user to log in in that window, then
+     check the backoffice loads. Never type into the login page.
+  2. Project with the POS (`browser.pos.choice` is `old` or `current`): open
+     `http://localhost:<port>/<context>/web/org.openbravo.retail.posterminal/` with `ob-pos-browser` when the choice is `old`,
+     else with `ob-browser`. The user links the terminal there once (terminal key, login).
+  3. `python3 .openbravo-kit/bin/ob_setup.py browser login-done`. No display or no wish for it: run the same command to skip the step.
+  Browser missing or not installed: `ob_setup.py browser install`, or tell the user to rerun install with `--browser`.
 
 ## 6. Project context interview
 The code shows how things are built, not how the team works. Make sure `docs/ob/architecture.md` has this section after
@@ -85,6 +95,8 @@ Ask in two or three short rounds (not all at once), offering what you already fo
   CI), who deploys, anything that must never be done locally against a shared DB.
 - **Local data and test setup**: where the DB dump comes from and how often to refresh it, the organization / store /
   POS terminal / user role to test with. Names only: **never write passwords, tokens or keys into any file**.
+  POS only: which Chromium major version the stores' POS runs on, as a line `- POS browser: <major>` (118 or lower =
+  old browser for the agent, higher = current). Ask only if the team cares; without it the kit decides from the code.
 - **Terms**: business words, acronyms and module nicknames the team uses.
 - **Team conventions**: commit message format, code review, who owns which modules, anything else "everyone knows".
 

@@ -20,7 +20,9 @@ Evidence (read-only):
   `grep -n` in `<tomcat.catalina_base>/logs/catalina.out` and `openbravo.log` (from `.openbravo-kit/config.json`),
   `zgrep` in the rotated `openbravo-<date>-<n>.log.gz`. Read the lines around a hit; never cat a whole log.
   With `server_mode` eclipse, Eclipse's Console view has the server output: ask the user to paste the trace.
-- POS: the browser console and network calls (ask the user to copy them); sync/import errors in the
+- Browser console and network calls: read them yourself with `ob-browser` (POS: `ob-pos-browser` when the project has one;
+  URLs under `/web/org.openbravo.retail.posterminal/`). No browser, logged out or profile locked ("in use by another
+  session"): ask the user to copy them. POS sync/import errors: the
   Data Import Entries and Errors While Importing POS Data windows.
 - DB: `psql -h <host> -p <port> -U <bbdd.user> -d <bbdd.sid> -c "SELECT ..."`, SELECT only, with WHERE and LIMIT.
   Take the connection from `config/Openbravo.properties` with `grep -E '^bbdd\.(url|sid|user)='`; never print the file
@@ -56,9 +58,11 @@ level for that package in `config/log4j2-web.xml`, or add a temporary log line i
 - Root cause: the one case still possible, with `file:line`, the exact condition and why it gives this symptom.
   If two remain, find a check that tells them apart (a query, a log line, a data variant) before choosing.
 - Reproduction: the shortest steps (data, user/role/org, clicks or request) that fail every time, and a near variant
-  that does **not** fail. Run what you can (a query showing the bad data, the logs after an attempt). Clicks in the
-  backoffice or POS are the user's: give them the steps, ask for the result, then read `tomcat logs`. Use the local dev
-  DB only.
+  that does **not** fail. Run what you can (a query showing the bad data, the logs after an attempt). Run the steps in
+  `ob-browser` / `ob-pos-browser` and read the console and `tomcat logs` after; save screenshots of the failing run and of
+  the near variant into `docs/ob/changes/<ticket>-<slug>/` (copy them from the browser's output folder). Steps that
+  complete, post, void or process ask the user first. No browser, logged out or profile locked: give the user the steps,
+  ask for the result, then read `tomcat logs`. Use the local dev DB only.
 - If it can't be reproduced: say so, keep the strongest case as **likely**, and say what evidence would confirm it.
 - Root cause in core/vendor code: search the Openbravo issue tracker and newer core for an existing fix (generic error
   text only, never client data). An upstream fix may mean a backport or an upgrade rather than a workaround.
