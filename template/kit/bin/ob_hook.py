@@ -16,7 +16,7 @@ import shlex
 import subprocess
 import sys
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -42,18 +42,24 @@ UNSAFE_CHARS = ("`", "$", "<(", ">(", "<", ">", "\n")
 REGISTRY = "~/.config/openbravo-kit/instances.json"  # JSON list of instance roots (install.py registers them)
 HOOK_FILES = {"claude": ".claude/settings.local.json", "codex": ".codex/hooks.json",
               "antigravity": ".agents/hooks.json"}  # hashed into the stamp: hooks not seen since a config change
+# the kit's Playwright MCP servers as each agent names their tools (Claude keeps the hyphen, Codex makes it "_")
+BROWSER_PREFIX = {"mcp__ob-browser__": "ob-browser", "mcp__ob-pos-browser__": "ob-pos-browser",
+                  "mcp__ob_browser__": "ob-browser", "mcp__ob_pos_browser__": "ob-pos-browser"}
 ECLIPSE_META = re.compile(r"(^|/)(\.project|\.classpath)$|(^|/)\.settings(/|$)")
 
 
 @dataclass
 class Event:
-    kind: str  # edit | shell | post_edit | post_shell | session | noop | unknown
+    kind: str  # edit | shell | post_edit | post_shell | browser | post_browser | session | noop | unknown
     tool: str
     paths: list[str]
     command: str
     cwd: str
     project: Path | None
     mode: str = ""  # Codex permission_mode ("default" when Codex itself prompts)
+    args: dict = field(default_factory=dict)  # tool_input
+    server: str = ""  # ob-browser | ob-pos-browser for browser calls
+    response: object = None  # tool_response (PostToolUse)
 
 
 @dataclass
@@ -62,6 +68,11 @@ class Verdict:
     reason: str = ""
     context: str = ""
     message: str = ""  # shown to the user (session reminder)
+
+
+def browser_tool(tool) -> tuple[str, str]:
+    """(server, tool without the server prefix) for a call to one of the kit's browser servers, else ("", "")."""
+    return next(((s, tool[len(p):]) for p, s in BROWSER_PREFIX.items() if str(tool).startswith(p)), ("", ""))
 
 
 def now():
@@ -234,6 +245,12 @@ def shell_verdict(ev: Event, kit: Path) -> Verdict:
 
 def evaluate(ev: Event, agent: str) -> Verdict:
     kit = ev.project / KIT
+    if ev.kind in ("browser", "post_browser"):
+        import ob_browser  # only browser calls pay for it
+        if ev.kind == "post_browser":
+            ob_browser.record(kit, ev.server, browser_tool(ev.tool)[1], ev.args, ev.response)
+            return Verdict("allow")
+        return Verdict(*ob_browser.check(kit, ev.server, browser_tool(ev.tool)[1], ev.args))
     if ev.kind in ("edit", "unknown"):
         guard = guard_bash.load_json(kit / "guard.json", [])
         allow_core = os.environ.get("OB_ALLOW_CORE_EDIT") == "1"
@@ -325,13 +342,16 @@ def claude_parse(data: dict, event: str) -> Event:
         paths = [absolute(p, cwd) for p in (ti.get("file_path"), ti.get("notebook_path")) if p]
     elif tool == "Bash":
         kind, command = ("post_shell" if post else "shell"), ti.get("command") or ""
+    elif browser_tool(tool)[0]:
+        kind = "post_browser" if post else "browser"
     else:
         kind = "unknown"
         if not post:  # judged (and logged) once, before it runs
             paths, command = arg_paths(ti, cwd), str(ti.get("command") or "")
     env = os.environ.get("CLAUDE_PROJECT_DIR")
     project = Path(env) if env and (Path(env) / KIT).is_dir() else find_project(cwd, paths)
-    return Event(kind, tool, paths, command, cwd, project)
+    return Event(kind, tool, paths, command, cwd, project, args=ti, server=browser_tool(tool)[0],
+                 response=data.get("tool_response"))
 
 
 def claude_render(v: Verdict, ev: Event) -> tuple[str, int]:
@@ -382,11 +402,14 @@ def codex_parse(data: dict, event: str) -> Event:
         kind, command = ("post_shell" if post else "shell"), ti.get("command") or ""
     elif tool.startswith("collaboration"):  # helper-agent tools: they edit nothing themselves
         kind = "noop"
+    elif browser_tool(tool)[0]:
+        kind = "post_browser" if post else "browser"
     else:
         kind = "unknown"
         if not post:
             paths, command = arg_paths(ti, cwd), str(ti.get("command") or "")
-    return Event(kind, tool, paths, command, cwd, find_project(cwd, paths), str(data.get("permission_mode") or ""))
+    return Event(kind, tool, paths, command, cwd, find_project(cwd, paths), str(data.get("permission_mode") or ""),
+                 args=ti, server=browser_tool(tool)[0], response=data.get("tool_response"))
 
 
 def codex_render(v: Verdict, ev: Event) -> tuple[str, int]:
@@ -403,6 +426,10 @@ def codex_render(v: Verdict, ev: Event) -> tuple[str, int]:
             ctx = "\n\n".join(docs + ([ctx] if ctx else []))
         name = "SessionStart" if ev.kind == "session" else "PostToolUse"
         return (json.dumps({"hookSpecificOutput": {"hookEventName": name, "additionalContext": ctx}}) if ctx else ""), 0
+    if ev.kind == "browser" and v.decision in ("ask", "deny"):  # no terminal hint: the developer acts in the window
+        reason = v.reason if v.decision == "deny" else v.reason.rstrip(".") + "; ask the developer to click it in the browser."
+        return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                  "permissionDecisionReason": reason}}), 0
     if v.decision == "ask":
         if CODEX_PASSTHROUGH and ev.kind == "shell" and ev.mode == "default" and prompt_rule_covers(ev.command):
             return "", 0  # Codex's own rule prompts the user
@@ -529,6 +556,14 @@ def main(argv: list[str]) -> int:
         hints = (cwd, os.environ.get("CLAUDE_PROJECT_DIR"), os.getcwd())
         project = next((d for d in (walk_up(p) for p in hints if p) if d), None)
         ev = Event("session" if event == "session" else "unknown", "", [], "", cwd or os.getcwd(), project)
+    tool = data.get("tool_name") if isinstance(data, dict) else ""
+    if event == "pre" and browser_tool(tool)[0]:  # browser calls fail closed for every agent (Claude may allow them)
+        ev.kind, ev.tool = "browser", tool
+        fail = Verdict("deny" if browser_tool(tool)[1] == "browser_navigate" else "ask",
+                       f"The Openbravo kit's browser check failed (see {KIT}/run/hook-errors.log); not running "
+                       f"{browser_tool(tool)[1]} unchecked.")
+        if ev.project is None:
+            problem = problem or "browser call outside an Openbravo instance"
     if ev.project is None and not problem:
         return 0
     try:

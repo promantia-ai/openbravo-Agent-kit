@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
-"""Browser (Playwright MCP) decisions per instance: which Chromium the POS needs, npx lookup, MCP server entries.
+"""Browser (Playwright MCP) decisions per instance: which Chromium the POS needs, npx lookup, MCP server entries,
+and the guard ob_hook.py runs on every browser call (verdict) with the state it keeps per server (check/record).
 Imports only stdlib and ob_deploy (ob_scan/ob_agents/ob_hook would be an import cycle)."""
+import itertools
+import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ob_deploy  # noqa: E402
@@ -107,7 +113,7 @@ def server_entry(cfg, kind, npx):
     sub, exe = ("profile", "backoffice_executable") if kind == "backoffice" else ("pos-profile", "pos_executable")
     browser = ob_deploy.HERE / "browser"
     args = ["-y", f"@playwright/mcp@{MCP_VERSION}", "--user-data-dir", str(browser / sub),
-            "--output-dir", str(browser / "out"), "--allowed-origins", allowed_base(cfg)[0]]
+            "--output-dir", str(browser / f"out-{SERVERS[kind != 'backoffice']}"), "--allowed-origins", allowed_base(cfg)[0]]
     path = (cfg.get("browser") or {}).get(exe)
     if path:
         args += ["--executable-path", path]
@@ -121,3 +127,175 @@ def browser_install_cmd(kind, npx):
 def browser_dry_run_cmd(kind, npx):
     c = browser_install_cmd(kind, npx)
     return c[:-1] + ["--dry-run", "chromium"]
+
+
+# ------------------------------------------------------------------ guard (ob_hook.py, every browser call)
+SAFE = {"browser_navigate", "browser_navigate_back", "browser_snapshot", "browser_take_screenshot",
+        "browser_console_messages", "browser_network_requests", "browser_hover", "browser_type", "browser_fill_form",
+        "browser_select_option", "browser_wait_for", "browser_tabs", "browser_resize", "browser_click",
+        "browser_press_key", "browser_close", "browser_network_request"}
+RISKY = re.compile(r"\b(complete|process|post|unpost|book|void|close|reactivate|reverse|cancel|confirm|submit|approve|"
+                   r"delete|remove|generate|create|pay|sync|done|ok)\b", re.I)
+PASSWORD = re.compile(r"\bpass(word|wort)?\b|contrase|mot de passe", re.I)
+POS_PATH = "/web/org.openbravo.retail.posterminal"
+LOGIN_PAGES = ("/security/Login", POS_PATH + "#login")  # path part, and the fragment it needs
+LOGIN_CALLS = ("/secureApp/LoginHandler.html", "/org.openbravo.mobile.core/LoginHandler")
+REF = re.compile(r"(f\d+)?e\d+")
+RISKY_KEYS = ("enter", "space", "delete", "backspace", "control", "alt", "meta")
+LOG_IN = "ask the developer to log in in the browser window"
+
+
+def url_ok(url, cfg):
+    """about:blank, or the instance's origin with a path at or under /<context> (after .. and %2e, \\ as /)."""
+    if url == "about:blank":
+        return True
+    origin, ctx = allowed_base(cfg)
+    try:
+        u = urlsplit(url)
+    except ValueError:
+        return False
+    if f"{u.scheme}://{u.netloc}" != origin:
+        return False
+    paths = (u.path, unquote(u.path))  # both spellings must stay inside the context
+    return all((p := posixpath.normpath(q.replace("\\", "/") or "/")) == ctx or p.startswith(ctx + "/") for q in paths)
+
+
+def _element(target, snapshot):
+    """The snapshot line of ref `target` and its more-indented children, or None (not a ref, or not in it)."""
+    lines = snapshot.splitlines()
+    if REF.fullmatch(target):
+        for i, line in enumerate(lines):
+            if f"[ref={target}]" in line:
+                ind = len(line) - len(line.lstrip())
+                return [line, *itertools.takewhile(lambda x: len(x) - len(x.lstrip()) > ind, lines[i + 1:])]
+    return None
+
+
+def label(args, snapshot):
+    """(element text, target and the target's snapshot line with its more-indented children, ref found)."""
+    lines = _element(str(args.get("target") or ""), snapshot)
+    text = " ".join(str(args.get(k) or "") for k in ("element", "name", "target"))
+    return " ".join([text, *(lines or [])]), lines is not None
+
+
+def login_page(page_url, snapshot):
+    u = urlsplit(page_url or "")
+    for page in LOGIN_PAGES:
+        path, _, frag = page.partition("#")
+        if path in u.path and (not frag or frag in u.fragment.lower()):
+            return True
+    # the POS shows its login form without #login too: a password box on a POS page
+    return POS_PATH in u.path and any("textbox" in l and PASSWORD.search(l) for l in snapshot.splitlines())
+
+
+def verdict(tool, args, cfg, snapshot, page_url, requests=None):
+    """(allow|ask|deny, reason) for one browser call. Raises on a config without the instance's Tomcat or context:
+    the hook then fails closed."""
+    if not (cfg["tomcat"]["catalina_base"] and cfg["instance"]["context_name"]):
+        raise ValueError("config.json has no tomcat.catalina_base or instance.context_name")
+    found = []
+
+    def add(decision, reason):
+        found.append((decision, reason))
+
+    def walk(v, key=""):
+        if isinstance(v, dict):
+            for k, x in v.items():
+                walk(x, str(k))
+        elif isinstance(v, list):
+            for x in v:
+                walk(x, key)
+        if key.lower() == "url" and not (isinstance(v, str) and url_ok(v, cfg)):
+            add("deny", f"{str(v)[:200]} is not this instance ({''.join(allowed_base(cfg))})")
+        if key.lower() == "filename":  # the MCP server writes it anywhere in the workspace, past the edit guard
+            add("deny", "browser tools may not write files: leave out filename (output goes to the kit's browser folder)")
+    walk(args)
+    if tool == "browser_navigate" and not isinstance(args.get("url"), str):
+        add("deny", "browser_navigate without a url")
+    if tool not in SAFE:
+        add("ask", f"{tool} can change data or run code in the page")
+    login = login_page(page_url, snapshot)
+    if tool in ("browser_type", "browser_fill_form"):
+        fields = [args] if tool == "browser_type" else args.get("fields")
+        if not isinstance(fields, list) or not all(isinstance(f, dict) for f in fields):
+            fields = [{}]
+        for f in fields:
+            text, ok = label(f, snapshot)
+            if login or PASSWORD.search(text):
+                add("deny", f"no typing on the login page or into a password field: {LOG_IN}")
+            elif not ok:
+                add("ask", f"{f.get('target')!r} is not an element of the last snapshot")
+        if tool == "browser_type" and args.get("submit") and str(args["submit"]).lower() != "false":
+            add("ask", "browser_type with submit presses Enter")
+        if tool == "browser_type" and re.search(r"[\r\n]", str(args.get("text") or "")):
+            add("ask", "the text holds a line break (Enter)")
+    if tool == "browser_click":
+        text, ok = label(args, snapshot)
+        if not ok:
+            add("ask", f"{args.get('target')!r} is not an element of the last snapshot")
+        if RISKY.search(text):
+            add("ask", f"clicking {args.get('element') or args.get('target')!r} may process or change a document")
+        # an icon-only button (toolbar delete, ...) cannot be judged by its text
+        elif ok and not any(re.search(r'"[^"]*\w[^"]*"|:[ \t]*\S', l) for l in _element(args["target"], snapshot)):
+            add("ask", f"{args.get('target')!r} has no visible label in the snapshot")
+    if tool == "browser_press_key":
+        key = args.get("key")
+        if not isinstance(key, str) or not key.strip() or any(k in key.lower() for k in RISKY_KEYS):
+            add("ask", f"key {key!r} can submit, delete or run a shortcut")
+    if tool == "browser_network_request":
+        url = (requests or {}).get(str(args.get("index")))  # never a url arg: the server ignores it, the model could fake it
+        if not isinstance(url, str):
+            add("ask", f"request #{args.get('index')} is not in the last browser_network_requests list "
+                       "(it may be the login request with the password)")
+        elif any(c in urlsplit(url).path for c in LOGIN_CALLS):
+            add("deny", "the login request carries the developer's password")
+    if tool == "browser_snapshot" and login:
+        add("ask", "the login page shows a typed password in the snapshot; take it after the developer has logged in")
+    for d in ("deny", "ask"):
+        reasons = [r for dec, r in found if dec == d]
+        if reasons:
+            return d, "Openbravo browser check: " + "; ".join(dict.fromkeys(reasons))
+    return "allow", ""
+
+
+def _state_file(kit, server):
+    return Path(kit) / f"run/browser-{server}.json"
+
+
+def _load(f):
+    try:
+        d = json.loads(Path(f).read_text())
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def check(kit, server, tool, args):
+    """verdict() with this server's state: the newest snapshot file in its output dir, the last page URL, request list."""
+    cfg = json.loads((Path(kit) / "config.json").read_text())  # unreadable config raises: the hook fails closed
+    files = sorted(Path(kit, "browser", f"out-{server}").glob("*.yml"), key=lambda p: (p.stat().st_mtime_ns, p.name))
+    snapshot = files[-1].read_text(errors="replace") if files else ""
+    st = _load(_state_file(kit, server))
+    return verdict(tool, args, cfg, snapshot, str(st.get("page_url") or ""), st.get("requests") or {})
+
+
+def record(kit, server, tool, args, response):
+    """PostToolUse: keep the page URL, the request list and an inline snapshot for the next check."""
+    items = response.get("content") if isinstance(response, dict) else response  # Codex {content: [...]}, Claude [...]
+    text = "\n".join(str(c.get("text") or "") for c in items or [] if isinstance(c, dict))
+    f = _state_file(kit, server)
+    st = _load(f)
+    urls = re.findall(r"^- Page URL: (\S+)", text, re.M)
+    if urls:
+        st["page_url"] = urls[-1]
+    if tool == "browser_network_requests":
+        st["requests"] = {**(st.get("requests") or {}), **dict(re.findall(r"^(\d+)\. \[\w+\] (\S+)", text, re.M))}
+    elif tool != "browser_network_request":  # any other call may switch page or tab: indexes need a new list
+        st["requests"] = {}
+    m = re.search(r"```yaml\n(.*?)```", text, re.S)
+    if tool == "browser_snapshot" and m and not set(args or {}) & {"target", "depth", "filename"}:  # whole page only
+        out = Path(kit, "browser", f"out-{server}")
+        out.mkdir(parents=True, exist_ok=True)
+        (out / f"page-{time.strftime('%Y-%m-%dT%H-%M-%S')}-{time.time_ns() % 10**9:09d}-hook.yml").write_text(m.group(1))
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(st, indent=1))

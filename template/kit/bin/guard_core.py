@@ -13,6 +13,8 @@ FLOOR = ("src-core", "src", "src-db", "src-wad", "src-trl", "modules_core", "lib
 KIT_SELF = (".openbravo-kit/bin", ".openbravo-kit/guard.json", ".openbravo-kit/config.json", ".openbravo-kit/rules.md",
             ".openbravo-kit/agent-notes", ".openbravo-kit/run/installed.json",  # not all of run/: hook-errors.log is the user's
             ".openbravo-kit/run/core-baseline.json", ".openbravo-kit/run/guard-baseline.json",  # change detection state
+            ".openbravo-kit/browser", ".openbravo-kit/run/browser-ob-browser.json",  # what the browser check reads
+            ".openbravo-kit/run/browser-ob-pos-browser.json", ".mcp.json",
             ".claude/settings.json", ".claude/settings.local.json", "CLAUDE.local.md",
             ".codex/hooks.json", ".codex/config.toml", ".codex/rules", ".agents/hooks.json", ".agents/rules")
 

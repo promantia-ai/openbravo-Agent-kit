@@ -110,6 +110,11 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(a[a.index("--executable-path") + 1], "/x/chrome")
         self.assertTrue(a[a.index("--user-data-dir") + 1].endswith("browser/pos-profile"))
 
+    def test_server_entry_own_output_dir(self):  # each server's snapshots stay apart (the guard reads them per server)
+        for kind, out in (("backoffice", "browser/out-ob-browser"), ("pos", "browser/out-ob-pos-browser")):
+            a = ob_browser.server_entry(self.cfg(), kind, "/n/bin/npx")["args"]
+            self.assertTrue(a[a.index("--output-dir") + 1].endswith(out), a)
+
     def test_server_entry_without_browser_key(self):
         cfg = self.cfg()
         del cfg["browser"]
@@ -120,6 +125,122 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(ob_browser.browser_install_cmd("pos", "n"), ["n", "-y", "playwright@1.38.1", "install", "chromium"])
         self.assertEqual(ob_browser.browser_dry_run_cmd("backoffice", "n"),
                          ["n", "-y", "playwright@1.66.0-alpha-2026-11-18", "install", "--dry-run", "chromium"])
+
+
+SNAP = """- generic [ref=e1]:
+  - toolbar "Toolbar" [ref=e2]:
+    - button "Search" [ref=e3]
+    - button "Complete" [ref=e5]
+  - textbox "User" [ref=e7]
+  - textbox "Password" [ref=e8]
+  - textbox "Passport no." [ref=e9]
+  - generic [ref=e42]:
+    - text: Complete
+  - button [ref=e50]:
+    - img [ref=e51]
+"""
+PAGE = "http://localhost:8080/openbravo/"
+
+
+class VerdictTest(unittest.TestCase):
+    def setUp(self):
+        base = Path(tempfile.mkdtemp())
+        write(base / "conf/server.xml", '<Server><Connector port="8080" protocol="HTTP/1.1"/></Server>')
+        self.cfg = {"tomcat": {"catalina_base": str(base)}, "instance": {"context_name": "openbravo"}}
+
+    def v(self, tool, page=PAGE, snap=SNAP, requests=None, **args):
+        return ob_browser.verdict(tool, args, self.cfg, snap, page, requests=requests)[0]
+
+    def test_navigate(self):
+        for url, want in (("https://erp.example.com/openbravo/", "deny"), ("http://localhost:8080/openbravo", "allow"),
+                          ("http://localhost:8080/openbravo/?a=1#b", "allow"), ("about:blank", "allow"),
+                          ("http://localhost:8080/openbravo/../other/", "deny"), ("http://localhost:8080/other/", "deny"),
+                          ("http://localhost:8080/openbravoX/", "deny"), ("http://localhost:8080@evil.com/openbravo/", "deny"),
+                          ("http://localhost:8080/openbravo/%2e%2e/other/", "deny"), ("http://localhost:8081/openbravo/", "deny"),
+                          ("http://localhost:8080/openbravo\\..\\other/", "deny")):
+            with self.subTest(url=url):
+                self.assertEqual(self.v("browser_navigate", url=url), want)
+        self.assertEqual(self.v("browser_navigate"), "deny")
+        self.assertEqual(self.v("browser_navigate", url=["http://localhost:8080/openbravo/"]), "deny")
+
+    def test_any_url_arg(self):
+        self.assertEqual(self.v("browser_tabs", action="new", url="https://erp.example.com/"), "deny")
+        self.assertEqual(self.v("browser_tabs", action="new", url="http://localhost:8080/openbravo/"), "allow")
+
+    def test_click(self):
+        self.assertEqual(self.v("browser_click", target="e5", element="Complete"), "ask")
+        self.assertEqual(self.v("browser_click", target="e3", element="Search"), "allow")
+        self.assertEqual(self.v("browser_click", target="e42", element="Search"), "ask")  # label is in the child
+        self.assertEqual(self.v("browser_click", target="e99", element="Search"), "ask")  # ref not in the snapshot
+        self.assertEqual(self.v("browser_click", target="text=Search", element="Search"), "ask")  # raw locator
+        self.assertEqual(self.v("browser_click", target="e3", element="Search", snap=""), "ask")  # no snapshot yet
+        self.assertEqual(self.v("browser_click", target="e50", element="Search"), "ask")  # unlabeled icon button
+
+    def test_label(self):
+        text, found = ob_browser.label({"target": "e42", "element": "x"}, SNAP)
+        self.assertTrue(found)
+        self.assertIn("Complete", text)
+        self.assertNotIn("Passport", text)
+        self.assertEqual(ob_browser.label({"target": "e4"}, SNAP)[1], False)  # e4 is not e42
+
+    def test_password_and_login(self):
+        self.assertEqual(self.v("browser_type", target="e8", element="Password", text="x"), "deny")
+        self.assertEqual(self.v("browser_type", target="e8", element="field", text="x"), "deny")  # from the snapshot
+        self.assertEqual(self.v("browser_type", target="e7", element="User", text="x",
+                                page="http://localhost:8080/openbravo/security/Login"), "deny")
+        self.assertEqual(self.v("browser_type", target="e7", element="User", text="x",
+                                page="http://localhost:8080/openbravo/web/org.openbravo.retail.posterminal/?wasm=true#login"),
+                         "deny")
+        self.assertEqual(self.v("browser_fill_form", fields=[{"target": "e7", "name": "User", "value": "a"},
+                                                             {"target": "e9", "name": "Contraseña", "value": "b"}]), "deny")
+        self.assertEqual(self.v("browser_type", target="e9", element="Passport no.", text="X123"), "allow")
+        self.assertIn("log in in the browser window",
+                      ob_browser.verdict("browser_type", {"target": "e8", "text": "x"}, self.cfg, SNAP, PAGE)[1])
+
+    def test_type_asks(self):
+        self.assertEqual(self.v("browser_type", target="e9", element="Passport no.", text="X", submit=True), "ask")
+        self.assertEqual(self.v("browser_type", target="e9", element="Passport no.", text="X\n"), "ask")  # Enter
+        self.assertEqual(self.v("browser_type", target="#pp", element="Passport no.", text="X"), "ask")
+        self.assertEqual(self.v("browser_fill_form", fields=[{"target": "#u", "name": "User", "value": "a"}]), "ask")
+        self.assertEqual(self.v("browser_fill_form", fields="x"), "ask")
+
+    def test_press_key(self):
+        for key, want in (("Enter", "ask"), ("Control+s", "ask"), (" ", "ask"), ("Space", "ask"), ("Delete", "ask"),
+                          ("Backspace", "ask"), ("Meta+a", "ask"), ("Alt+F4", "ask"), ("ArrowDown", "allow"), ("Tab", "allow")):
+            with self.subTest(key=key):
+                self.assertEqual(self.v("browser_press_key", key=key), want)
+
+    def test_unsafe_tools_ask(self):
+        for tool in ("browser_handle_dialog", "browser_evaluate", "browser_run_code_unsafe", "browser_file_upload",
+                     "browser_drag", "browser_whatever"):
+            with self.subTest(tool=tool):
+                self.assertEqual(self.v(tool), "ask")
+        self.assertEqual(self.v("browser_hover", target="e5"), "allow")
+        self.assertEqual(self.v("browser_wait_for", text="Done"), "allow")
+
+    def test_network_request(self):
+        reqs = {"2": "http://localhost:8080/openbravo/secureApp/LoginHandler.html",
+                "3": "http://localhost:8080/openbravo/org.openbravo.mobile.core/LoginHandler",
+                "4": "http://localhost:8080/openbravo/org.openbravo.service.datasource/Order"}
+        self.assertEqual(self.v("browser_network_request", requests=reqs, index=2, part="request-body"), "deny")
+        self.assertEqual(self.v("browser_network_request", requests=reqs, index=3), "deny")
+        self.assertEqual(self.v("browser_network_request", requests=reqs, index=4, part="request-body"), "allow")
+        self.assertEqual(self.v("browser_network_request", requests=reqs, index=9), "ask")  # not listed: may be the login
+        self.assertEqual(self.v("browser_network_request", index=2), "ask")
+
+    def test_filename_denied(self):  # the server writes it anywhere in the workspace, past the edit guard
+        self.assertEqual(self.v("browser_take_screenshot", filename="../src-core/x.png"), "deny")
+        self.assertEqual(self.v("browser_snapshot", filename=".openbravo-kit/browser/out-ob-browser/page-x.yml"), "deny")
+
+    def test_snapshot_on_login_page_asks(self):  # a typed password shows unmasked in the snapshot
+        self.assertEqual(self.v("browser_snapshot", page="http://localhost:8080/openbravo/security/Login"), "ask")
+        self.assertEqual(self.v("browser_snapshot"), "allow")
+
+    def test_config_without_tomcat_raises(self):
+        for cfg in ({}, {"tomcat": {}, "instance": {"context_name": "openbravo"}},
+                    {"tomcat": {"catalina_base": "/x"}, "instance": {}}):
+            with self.subTest(cfg=cfg), self.assertRaises((KeyError, ValueError, TypeError)):
+                ob_browser.verdict("browser_click", {"target": "e3"}, cfg, SNAP, PAGE)
 
 
 class UnreadableTest(unittest.TestCase):

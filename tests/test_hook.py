@@ -624,5 +624,148 @@ class HookTest(unittest.TestCase):
         self.assertEqual(self.ag_pre("pre-edit_file", "fancy_shell", CommandLine="ls")["decision"], "ask")
 
 
+class BrowserHookTest(unittest.TestCase):
+    """Browser (Playwright MCP) calls through the hook, fed with the recorded ob-browser payloads."""
+    scan, setUp, run_hook, payload, edit, errors = (HookTest.scan, HookTest.setUp, HookTest.run_hook, HookTest.payload,
+                                                    HookTest.edit, HookTest.errors)
+
+    def setUp(self):  # noqa: F811
+        HookTest.setUp(self)
+        tb = self.t / "tomcat"
+        (tb / "conf").mkdir(parents=True)
+        (tb / "conf/server.xml").write_text('<Server><Connector port="8791" protocol="HTTP/1.1"/></Server>')
+        self.cfg = json.loads((self.kit / "config.json").read_text())
+        self.cfg["tomcat"] = {"catalina_base": str(tb)}
+        (self.kit / "config.json").write_text(json.dumps(self.cfg))
+
+    def bp(self, name, agent="claude", **tool_input):
+        d = json.loads(((CODEX if agent == "codex" else FIX) / f"{name}.json").read_text().replace("/WS", str(self.ob)))
+        d["tool_input"].update(tool_input)
+        return d
+
+    def pre(self, name, agent="claude", **tool_input):
+        return self.run_hook("pre", self.bp(name, agent, **tool_input), agent=agent)
+
+    def decision(self, res):
+        code, out, err = res
+        if code == 2:
+            return "deny", err
+        if not out.strip():
+            return "allow", ""
+        hso = json.loads(out)["hookSpecificOutput"]
+        return hso["permissionDecision"], hso["permissionDecisionReason"]
+
+    def snapshot(self):
+        self.assertEqual(self.run_hook("post", self.bp("post-mcp-browser_snapshot")), (0, "", ""))
+
+    def test_click_complete_asks(self):
+        self.snapshot()
+        code, out, _ = self.pre("pre-mcp-browser_click")
+        self.assertEqual(code, 0)
+        hso = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual((hso["hookEventName"], hso["permissionDecision"]), ("PreToolUse", "ask"))
+        self.assertIn("Complete", hso["permissionDecisionReason"])
+
+    def test_snapshot_saved_and_used(self):
+        self.snapshot()
+        files = list((self.kit / "browser/out-ob-browser").glob("*.yml"))
+        self.assertEqual(len(files), 1)
+        self.assertIn('button "Search" [ref=e3]', files[0].read_text())
+        self.assertEqual(self.decision(self.pre("pre-mcp-browser_click", target="e3", element="Search")), ("allow", ""))
+        self.assertEqual(self.decision(self.pre("pre-mcp-browser_click-nested"))[0], "allow")  # Save draft
+        self.assertEqual(self.decision(self.pre("pre-mcp-browser_type-password"))[0], "deny")
+        self.assertEqual(self.decision(self.pre("pre-mcp-browser_fill_form"))[0], "deny")
+        self.assertEqual(self.decision(self.pre("pre-mcp-browser_type"))[0], "allow")
+        self.assertEqual(self.decision(self.pre("pre-mcp-browser_press_key"))[0], "allow")
+        self.assertEqual(self.decision(self.pre("pre-mcp-browser_press_key", key="Enter"))[0], "ask")
+        self.assertEqual(self.decision(self.pre("pre-mcp-browser_handle_dialog"))[0], "ask")
+        self.assertEqual(self.errors(), "")
+
+    def test_pos_snapshot_not_used_for_backoffice(self):
+        d = self.bp("post-mcp-browser_snapshot")
+        d["tool_name"] = "mcp__ob-pos-browser__browser_snapshot"
+        self.run_hook("post", d)
+        self.assertTrue(list((self.kit / "browser/out-ob-pos-browser").glob("*.yml")))
+        self.assertEqual(self.decision(self.pre("pre-mcp-browser_click", target="e3", element="Search"))[0], "ask")
+
+    def test_navigate(self):
+        self.assertEqual(self.decision(self.pre("pre-mcp-browser_navigate"))[0], "deny")  # / is not the context
+        self.assertEqual(self.decision(self.pre("pre-mcp-browser_navigate", url="http://localhost:8791/myctx/"))[0],
+                         "allow")
+        self.assertEqual(self.decision(self.pre("pre-mcp-browser_navigate", url="https://erp.example.com/myctx/"))[0],
+                         "deny")
+
+    def test_page_url_recorded(self):
+        self.run_hook("post", self.bp("post-mcp-browser_click"))
+        st = json.loads((self.kit / "run/browser-ob-browser.json").read_text())
+        self.assertEqual(st["page_url"], "http://localhost:8791/")
+        d = self.bp("post-mcp-browser_click", agent="codex")
+        d["tool_response"]["content"][0]["text"] = d["tool_response"]["content"][0]["text"].replace(
+            "http://localhost:8791/", "http://localhost:8791/myctx/security/Login")
+        self.run_hook("post", d, agent="codex")
+        st = json.loads((self.kit / "run/browser-ob-browser.json").read_text())
+        self.assertEqual(st["page_url"], "http://localhost:8791/myctx/security/Login")
+        self.snapshot()  # Claude snapshot payload reports Page URL http://localhost:8791/ again
+        d = self.bp("post-mcp-browser_click")
+        d["tool_response"][0]["text"] = d["tool_response"][0]["text"].replace(
+            "http://localhost:8791/", "http://localhost:8791/myctx/security/Login")
+        self.run_hook("post", d)
+        self.assertEqual(self.decision(self.pre("pre-mcp-browser_type"))[0], "deny")  # login page
+
+    def test_network_login_request_denied(self):
+        d = self.bp("post-mcp-browser_click")
+        d["tool_name"], d["tool_input"] = "mcp__ob-browser__browser_network_requests", {"static": True}
+        d["tool_response"][0]["text"] = ("### Result\n1. [GET] http://localhost:8791/myctx/ => [200] OK\n"
+                                         "2. [POST] http://localhost:8791/myctx/secureApp/LoginHandler.html => [200] OK")
+        self.run_hook("post", d)
+        self.assertEqual(self.decision(self.pre("pre-mcp-browser_network_request-body"))[0], "deny")
+        self.assertEqual(self.decision(self.pre("pre-mcp-browser_network_request", index=1))[0], "allow")
+        self.run_hook("post", self.bp("post-mcp-browser_click"))  # any other action: the list must be read again
+        self.assertEqual(self.decision(self.pre("pre-mcp-browser_network_request", index=1))[0], "ask")
+
+    def test_broken_config_fails_closed(self):
+        self.snapshot()
+        (self.kit / "config.json").write_text("{broken")
+        self.assertEqual(self.decision(self.pre("pre-mcp-browser_click", target="e3", element="Search"))[0], "ask")
+        self.assertEqual(self.decision(self.pre("pre-mcp-browser_navigate", url="http://localhost:8791/myctx/"))[0],
+                         "deny")
+        self.assertIn("browser_click", self.errors())
+
+    def test_missing_tomcat_fails_closed(self):
+        self.snapshot()
+        del self.cfg["tomcat"]
+        (self.kit / "config.json").write_text(json.dumps(self.cfg))
+        self.assertEqual(self.decision(self.pre("pre-mcp-browser_click", target="e3", element="Search"))[0], "ask")
+
+    def test_guard_bug_fails_closed(self):
+        import ob_browser
+        with mock.patch.object(ob_browser, "verdict", side_effect=RuntimeError("boom")):
+            self.assertEqual(self.decision(self.pre("pre-mcp-browser_type"))[0], "ask")
+            self.assertEqual(self.decision(self.pre("pre-mcp-browser_navigate"))[0], "deny")
+            self.assertEqual(self.decision(self.pre("pre-mcp-browser_type", agent="claude"))[0], "ask")
+
+    def test_codex_ask_becomes_deny(self):
+        code, out, _ = self.pre("pre-mcp-browser_click", agent="codex")
+        hso = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual(hso["permissionDecision"], "deny")
+        self.assertIn("ask the developer to click it in the browser", hso["permissionDecisionReason"])
+        self.assertNotIn("terminal", hso["permissionDecisionReason"])
+        self.assertEqual(self.run_hook("post", self.bp("post-mcp-browser_click", agent="codex"), agent="codex"),
+                         (0, "", ""))
+        code, out, _ = self.pre("pre-mcp-browser_navigate", agent="codex", url="http://localhost:8791/myctx/")
+        self.assertEqual((code, out), (0, ""))
+
+    def test_browser_files_protected(self):
+        for f in (".mcp.json", ".openbravo-kit/browser/out-ob-browser/page-x.yml",
+                  ".openbravo-kit/run/browser-ob-browser.json", ".openbravo-kit/run/browser-ob-pos-browser.json"):
+            with self.subTest(f=f):
+                self.assertEqual(self.edit(self.ob / f, "Write")[0], 2)
+
+    def test_browser_call_outside_instance_asks(self):
+        d = self.bp("pre-mcp-browser_type")
+        d["cwd"] = str(self.t / "elsewhere")
+        self.assertEqual(self.decision(self.run_hook("pre", d))[0], "ask")
+
+
 if __name__ == "__main__":
     unittest.main()
