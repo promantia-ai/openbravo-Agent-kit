@@ -1,4 +1,5 @@
 """ob_browser decisions: POS storage marker, browser choice, npx lookup, MCP server entries."""
+import json
 import os
 import sys
 import tempfile
@@ -121,9 +122,22 @@ class BrowserTest(unittest.TestCase):
                          ["n", "-y", "playwright@1.66.0-alpha-2026-11-18", "install", "--dry-run", "chromium"])
 
 
+class UnreadableTest(unittest.TestCase):
+    def test_broken_symlink_js_is_skipped(self):
+        t = Path(tempfile.mkdtemp())
+        ob = fake_ob(t, "window.openDatabase(")
+        src = ob / "modules/org.openbravo.mobile.core/web/org.openbravo.mobile.core/source/data"
+        (src / "a-broken.js").symlink_to(t / "missing.js")
+        self.assertEqual(ob_browser.pos_storage(ob), "websql")
+        custom = t / "custom"
+        custom.mkdir()
+        out = t / "ws/.openbravo-kit"
+        ob_scan.main(["--custom", str(custom), "--openbravo", str(ob), "--out", str(out), "--no-runtime"])
+        self.assertEqual(json.loads((out / "config.json").read_text())["browser"]["pos"]["choice"], "old")
+
+
 class ScanRecordsChoiceTest(unittest.TestCase):
     def test_scan_records_pos_choice(self):
-        import json
         t = Path(tempfile.mkdtemp())
         ob = fake_ob(t, "window.openDatabase(")
         custom = t / "custom"

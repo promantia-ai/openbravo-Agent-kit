@@ -26,8 +26,13 @@ def pos_storage(ob_root):
         return "none"
     for f in (ob / MOBILE_CORE).rglob("*.js"):
         rel = f.relative_to(ob / MOBILE_CORE).parts
-        if "source" in rel and "vendor" not in rel and "window.openDatabase(" in f.read_text(errors="ignore"):
-            return "websql"
+        if "source" not in rel or "vendor" in rel:
+            continue
+        try:
+            if "window.openDatabase(" in f.read_text(errors="ignore"):
+                return "websql"
+        except OSError:  # broken symlink or unreadable file must not abort the scan
+            continue
     return "indexeddb"
 
 
