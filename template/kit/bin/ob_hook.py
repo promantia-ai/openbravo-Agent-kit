@@ -356,7 +356,7 @@ def claude_parse(data: dict, event: str) -> Event:
 
 def claude_render(v: Verdict, ev: Event) -> tuple[str, int]:
     """Never says allow: approve/allow print nothing, so Claude's own permission rules still apply."""
-    if ev.kind in ("post_edit", "post_shell", "session"):
+    if ev.kind in ("post_edit", "post_shell", "post_browser", "session"):
         name = "SessionStart" if ev.kind == "session" else "PostToolUse"
         out = {"hookSpecificOutput": {"hookEventName": name, "additionalContext": v.context}} if v.context else {}
         if ev.kind == "session" and v.message:
@@ -413,7 +413,7 @@ def codex_parse(data: dict, event: str) -> Event:
 
 
 def codex_render(v: Verdict, ev: Event) -> tuple[str, int]:
-    if ev.kind in ("post_edit", "post_shell", "session"):
+    if ev.kind in ("post_edit", "post_shell", "post_browser", "session"):
         ctx = v.context
         if ev.kind == "session":
             kit = ev.project / KIT

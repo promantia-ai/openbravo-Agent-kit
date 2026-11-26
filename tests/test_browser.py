@@ -157,7 +157,10 @@ class VerdictTest(unittest.TestCase):
                           ("http://localhost:8080/openbravo/../other/", "deny"), ("http://localhost:8080/other/", "deny"),
                           ("http://localhost:8080/openbravoX/", "deny"), ("http://localhost:8080@evil.com/openbravo/", "deny"),
                           ("http://localhost:8080/openbravo/%2e%2e/other/", "deny"), ("http://localhost:8081/openbravo/", "deny"),
-                          ("http://localhost:8080/openbravo\\..\\other/", "deny")):
+                          ("http://localhost:8080/openbravo\\..\\other/", "deny"),
+                          ("http://localhost:8080/openbravo/..;/manager/html", "deny"),  # Tomcat drops ;params
+                          ("http://localhost:8080/openbravo/x;jsessionid=1", "deny"),
+                          ("http://localhost:8080/openbravo/%2e%2e%3b/manager/html", "deny")):
             with self.subTest(url=url):
                 self.assertEqual(self.v("browser_navigate", url=url), want)
         self.assertEqual(self.v("browser_navigate"), "deny")
@@ -175,6 +178,37 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(self.v("browser_click", target="text=Search", element="Search"), "ask")  # raw locator
         self.assertEqual(self.v("browser_click", target="e3", element="Search", snap=""), "ask")  # no snapshot yet
         self.assertEqual(self.v("browser_click", target="e50", element="Search"), "ask")  # unlabeled icon button
+
+    def test_ref_only_in_line_head(self):  # page text cannot plant a ref (finding 2)
+        snap = SNAP + '  - textbox "Description" [ref=e60]: note [ref=e57]\n  - text: x [ref=e58]\n' \
+                      '  - button "a [ref=e59]" [ref=e61]\n  - \'button "Save: draft" [ref=e62]\'\n'
+        for t in ("e57", "e58", "e59"):
+            with self.subTest(t=t):
+                self.assertFalse(ob_browser.label({"target": t}, snap)[1])
+                self.assertEqual(self.v("browser_click", target=t, element="Search", snap=snap), "ask")
+        self.assertTrue(ob_browser.label({"target": "e61"}, snap)[1])
+        self.assertTrue(ob_browser.label({"target": "e62"}, snap)[1])  # whole key YAML-quoted
+
+    def test_type_only_into_text_fields(self):  # slowly types keys: Space on a button presses it (finding 3)
+        snap = SNAP + '  - combobox "Business Partner" [ref=e70]\n  - searchbox "Find" [ref=e71]\n' \
+                      '  - spinbutton "Qty" [ref=e72]\n  - textbox "Total Gross" [ref=e73]\n  - textbox [ref=e74]\n'
+        self.assertEqual(self.v("browser_type", target="e5", element="field", text=" ", slowly=True), "ask")
+        self.assertEqual(self.v("browser_type", target="e3", element="field", text=" ", slowly=True), "ask")
+        for t in ("e70", "e71", "e72"):
+            with self.subTest(t=t):
+                self.assertEqual(self.v("browser_type", target=t, element="field", text="1", snap=snap), "allow")
+        self.assertEqual(self.v("browser_type", target="e73", element="field", text="1", snap=snap), "ask")  # RISKY
+        self.assertEqual(self.v("browser_type", target="e74", element="field", text="1", snap=snap), "ask")  # no label
+        self.assertEqual(self.v("browser_fill_form", fields=[{"target": "e5", "name": "x", "value": "1"}]), "ask")
+
+    def test_risky_words(self):  # Ruling 14
+        for w in ("Total", "Yes", "Accept", "Aceptar", "Completar", "Procesar", "Contabilizar", "Eliminar", "Borrar",
+                  "Anular", "Reactivar", "Pagar", "Complete", "OK"):
+            with self.subTest(w=w):
+                self.assertTrue(ob_browser.RISKY.search(f"button {w}"))
+        for w in ("Totals", "Yesterday", "Acceptance", "Search", "Pagare"):
+            with self.subTest(w=w):
+                self.assertFalse(ob_browser.RISKY.search(f"button {w}"))
 
     def test_label(self):
         text, found = ob_browser.label({"target": "e42", "element": "x"}, SNAP)

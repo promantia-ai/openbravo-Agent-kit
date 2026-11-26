@@ -742,7 +742,44 @@ class BrowserHookTest(unittest.TestCase):
         with mock.patch.object(ob_browser, "verdict", side_effect=RuntimeError("boom")):
             self.assertEqual(self.decision(self.pre("pre-mcp-browser_type"))[0], "ask")
             self.assertEqual(self.decision(self.pre("pre-mcp-browser_navigate"))[0], "deny")
-            self.assertEqual(self.decision(self.pre("pre-mcp-browser_type", agent="claude"))[0], "ask")
+            hso = json.loads(self.pre("pre-mcp-browser_click", agent="codex")[1])["hookSpecificOutput"]
+            self.assertEqual(hso["permissionDecision"], "deny")
+            self.assertIn("browser check failed", hso["permissionDecisionReason"])
+            self.assertIn("ask the developer to click it in the browser", hso["permissionDecisionReason"])
+
+    def test_post_failure_prints_no_pre_decision(self):  # Ruling 15: a PostToolUse never gets a PreToolUse deny
+        import ob_browser
+        with mock.patch.object(ob_browser, "record", side_effect=RuntimeError("boom")):
+            self.assertEqual(self.run_hook("post", self.bp("post-mcp-browser_click", agent="codex"), agent="codex"),
+                             (0, "", ""))
+            self.assertEqual(self.run_hook("post", self.bp("post-mcp-browser_click")), (0, "", ""))
+        self.assertIn("boom", self.errors())
+
+    def test_password_redacted_in_page_files(self):  # Ruling 13
+        out = self.kit / "browser/out-ob-browser"
+        out.mkdir(parents=True)
+        (out / "page-1.yml").write_text('- generic [ref=e1]:\n  - textbox "User" [ref=e7]: bob\n'
+                                        '  - textbox "Password" [active] [ref=e8]: s3cretPW\n'
+                                        '  - textbox "Contraseña" [ref=e9]:\n    - /placeholder: Contraseña\n'
+                                        '    - text: otr0PW\n')
+        self.run_hook("post", self.bp("post-mcp-browser_click"))
+        text = (out / "page-1.yml").read_text()
+        self.assertNotIn("s3cretPW", text)
+        self.assertNotIn("otr0PW", text)
+        self.assertIn('textbox "User" [ref=e7]: bob', text)
+        self.assertIn('textbox "Password" [active] [ref=e8]', text)
+        d = self.bp("post-mcp-browser_snapshot")
+        d["tool_response"][0]["text"] = d["tool_response"][0]["text"].replace(
+            'textbox "Password" [ref=e8]', 'textbox "Password" [ref=e8]: hunter2pw')
+        self.run_hook("post", d)
+        self.assertFalse([f for f in out.glob("*.yml") if "hunter2pw" in f.read_text()])
+        # a nameless box on the login page is the password box too
+        (out / "page-2.yml").write_text('- textbox [ref=e3]: pinPW1\n')
+        d = self.bp("post-mcp-browser_click")
+        d["tool_response"][0]["text"] = d["tool_response"][0]["text"].replace(
+            "http://localhost:8791/", "http://localhost:8791/myctx/security/Login")
+        self.run_hook("post", d)
+        self.assertNotIn("pinPW1", (out / "page-2.yml").read_text())
 
     def test_codex_ask_becomes_deny(self):
         code, out, _ = self.pre("pre-mcp-browser_click", agent="codex")

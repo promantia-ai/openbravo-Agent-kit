@@ -135,12 +135,17 @@ SAFE = {"browser_navigate", "browser_navigate_back", "browser_snapshot", "browse
         "browser_select_option", "browser_wait_for", "browser_tabs", "browser_resize", "browser_click",
         "browser_press_key", "browser_close", "browser_network_request"}
 RISKY = re.compile(r"\b(complete|process|post|unpost|book|void|close|reactivate|reverse|cancel|confirm|submit|approve|"
-                   r"delete|remove|generate|create|pay|sync|done|ok)\b", re.I)
+                   r"delete|remove|generate|create|pay|sync|done|ok|total|yes|accept|aceptar|completar|procesar|"
+                   r"contabilizar|eliminar|borrar|anular|reactivar|pagar)\b", re.I)
 PASSWORD = re.compile(r"\bpass(word|wort)?\b|contrase|mot de passe", re.I)
 POS_PATH = "/web/org.openbravo.retail.posterminal"
 LOGIN_PAGES = ("/security/Login", POS_PATH + "#login")  # path part, and the fragment it needs
 LOGIN_CALLS = ("/secureApp/LoginHandler.html", "/org.openbravo.mobile.core/LoginHandler")
 REF = re.compile(r"(f\d+)?e\d+")
+# a snapshot line's head: role, optional JSON-quoted name, [attributes]; the key may be YAML-quoted as a whole.
+# Anything after it (": value", text) is page content and must never be read as a ref.
+HEAD = re.compile(r"""^(\s*)- '?([a-z/]+)(?: ("(?:[^"\\]|\\.)*"))?((?: \[[^\]]*\])*)""")
+TEXT_ROLES = ("textbox", "combobox", "searchbox", "spinbutton")
 RISKY_KEYS = ("enter", "space", "delete", "backspace", "control", "alt", "meta")
 LOG_IN = "ask the developer to log in in the browser window"
 
@@ -157,18 +162,31 @@ def url_ok(url, cfg):
     if f"{u.scheme}://{u.netloc}" != origin:
         return False
     paths = (u.path, unquote(u.path))  # both spellings must stay inside the context
+    if ";" in paths[1]:  # Tomcat drops ;params before normalising: /openbravo/..;/manager reaches /manager
+        return False
     return all((p := posixpath.normpath(q.replace("\\", "/") or "/")) == ctx or p.startswith(ctx + "/") for q in paths)
 
 
 def _element(target, snapshot):
-    """The snapshot line of ref `target` and its more-indented children, or None (not a ref, or not in it)."""
+    """The snapshot line of ref `target` (in its head) and its more-indented children, or None."""
     lines = snapshot.splitlines()
     if REF.fullmatch(target):
         for i, line in enumerate(lines):
-            if f"[ref={target}]" in line:
-                ind = len(line) - len(line.lstrip())
+            m = HEAD.match(line)
+            if m and f"[ref={target}]" in m.group(4).split(" "):
+                ind = len(m.group(1))
                 return [line, *itertools.takewhile(lambda x: len(x) - len(x.lstrip()) > ind, lines[i + 1:])]
     return None
+
+
+def _role(target, snapshot):
+    lines = _element(target, snapshot)
+    return HEAD.match(lines[0]).group(2) if lines else ""
+
+
+def _named(lines):
+    """Any visible text (a quoted name, or text after a colon) in the element's snapshot lines?"""
+    return any(re.search(r'"[^"]*\w[^"]*"|:[ \t]*\S', l) for l in lines)
 
 
 def label(args, snapshot):
@@ -223,8 +241,16 @@ def verdict(tool, args, cfg, snapshot, page_url, requests=None):
             text, ok = label(f, snapshot)
             if login or PASSWORD.search(text):
                 add("deny", f"no typing on the login page or into a password field: {LOG_IN}")
-            elif not ok:
+                continue
+            if not ok:
                 add("ask", f"{f.get('target')!r} is not an element of the last snapshot")
+                continue
+            if tool == "browser_type" and _role(f["target"], snapshot) not in TEXT_ROLES:  # slowly presses each key
+                add("ask", f"{f['target']!r} is not a text field (typing keys can press it)")
+            if RISKY.search(text):
+                add("ask", f"the field {f.get('element') or f.get('name') or f['target']!r} may process a document")
+            elif not _named(_element(f["target"], snapshot)):
+                add("ask", f"{f['target']!r} has no visible label in the snapshot")
         if tool == "browser_type" and args.get("submit") and str(args["submit"]).lower() != "false":
             add("ask", "browser_type with submit presses Enter")
         if tool == "browser_type" and re.search(r"[\r\n]", str(args.get("text") or "")):
@@ -236,7 +262,7 @@ def verdict(tool, args, cfg, snapshot, page_url, requests=None):
         if RISKY.search(text):
             add("ask", f"clicking {args.get('element') or args.get('target')!r} may process or change a document")
         # an icon-only button (toolbar delete, ...) cannot be judged by its text
-        elif ok and not any(re.search(r'"[^"]*\w[^"]*"|:[ \t]*\S', l) for l in _element(args["target"], snapshot)):
+        elif ok and not _named(_element(args["target"], snapshot)):
             add("ask", f"{args.get('target')!r} has no visible label in the snapshot")
     if tool == "browser_press_key":
         key = args.get("key")
@@ -270,6 +296,25 @@ def _load(f):
     return d if isinstance(d, dict) else {}
 
 
+def redact(snapshot, login):
+    """The snapshot without the value of any password box (named like one, or nameless on a login page)."""
+    out, box = [], None  # box: indent of the password box whose children are being redacted
+    for line in snapshot.splitlines(keepends=True):
+        m = HEAD.match(line)
+        ind = len(line) - len(line.lstrip())
+        if box is not None and ind <= box:
+            box = None
+        if box is not None:
+            line = re.sub(r"^(\s*- text:).*", r"\1 [redacted]", line)
+        elif m and m.group(2) == "textbox" and (PASSWORD.search(m.group(3) or "") or (login and not m.group(3))):
+            box = len(m.group(1))
+            rest = line[m.end():]
+            if rest.startswith(": ") or rest.startswith("': "):
+                line = line[:m.end()] + rest[:rest.index(":")] + ": [redacted]" + ("\n" if line.endswith("\n") else "")
+        out.append(line)
+    return "".join(out)
+
+
 def check(kit, server, tool, args):
     """verdict() with this server's state: the newest snapshot file in its output dir, the last page URL, request list."""
     cfg = json.loads((Path(kit) / "config.json").read_text())  # unreadable config raises: the hook fails closed
@@ -293,9 +338,14 @@ def record(kit, server, tool, args, response):
     elif tool != "browser_network_request":  # any other call may switch page or tab: indexes need a new list
         st["requests"] = {}
     m = re.search(r"```yaml\n(.*?)```", text, re.S)
+    out = Path(kit, "browser", f"out-{server}")
     if tool == "browser_snapshot" and m and not set(args or {}) & {"target", "depth", "filename"}:  # whole page only
-        out = Path(kit, "browser", f"out-{server}")
         out.mkdir(parents=True, exist_ok=True)
         (out / f"page-{time.strftime('%Y-%m-%dT%H-%M-%S')}-{time.time_ns() % 10**9:09d}-hook.yml").write_text(m.group(1))
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(st, indent=1))
+    for page in out.glob("page-*.yml"):  # a typed password must not stay readable in the kit's files
+        old = page.read_text(errors="replace")
+        new = redact(old, login_page(str(st.get("page_url") or ""), old))
+        if new != old:
+            page.write_text(new)
