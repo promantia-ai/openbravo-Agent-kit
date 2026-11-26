@@ -363,6 +363,23 @@ its page snapshots and screenshots to `.openbravo-kit/browser/out-ob-browser` / 
 4. Later: `python3 .openbravo-kit/bin/ob_setup.py browser install` downloads the browsers again and updates the agent's
    files. A failed download keeps a browser that still works.
 
+### Launching and using it
+You never start the browser yourself: the agent's session starts the browser servers, and the window opens on the
+agent's first browser action.
+1. Start the agent in the instance folder, after the install with `--browser`:
+   `cd /path/to/instance && claude` (or `codex`, see [Per agent](#per-agent)). Already in a session when you installed?
+   Quit and start it again: the agent loads its browser servers only at session start.
+2. Check they are there (Claude): type `/mcp`; `ob-browser` (and `ob-pos-browser` when the POS needs it) should show as
+   connected. Not listed: rerun `install.py <instance> --browser` and look at the doctor (`/ob-setup`).
+3. Use it through the skills (`/ob-debug`, `/ob-deploy`, `/ob-customize` open it when they need it), or ask in plain
+   words, for example: "open Sales Order in the browser and take a screenshot", "open the POS in the browser and show me
+   the console errors", "reproduce the bug in the browser".
+4. A window opens on your desktop. Watch it, and when the agent asks before a click (Complete, Post, Pay, ...) approve
+   or decline in the agent's prompt. When it asks you to log in, type the login in that window.
+5. Closing the window is fine: the next browser action opens it again with the same profile, still logged in.
+
+Tomcat must be running for the pages to load (`ob_deploy.py tomcat start` in standalone mode; with `server_mode` eclipse, start it in Eclipse).
+
 The agent **never types a password**. A logged-out session shows the login page: the agent asks you to log in in the
 window and continues after.
 
