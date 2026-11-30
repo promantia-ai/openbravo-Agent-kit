@@ -132,6 +132,7 @@ The skills call these scripts; you can run them yourself from the instance folde
 | DB setup and restore steps | `python3 .openbravo-kit/bin/ob_setup.py commands --dump <file>` |
 | Rescan modules and indexes | `python3 .openbravo-kit/bin/ob_scan.py` |
 | Eclipse check and click steps | `python3 .openbravo-kit/bin/ob_eclipse.py check`, `... steps` |
+| Re-download the agent's browser | `python3 .openbravo-kit/bin/ob_setup.py browser install` |
 
 Each script prints its options with `--help`.
 
@@ -325,7 +326,7 @@ desktop; the agent sees each page as a snapshot (the page's text and controls), 
 browser console and network calls. It is limited to this instance's `http://localhost:<port>/<context>/`.
 
 **Before the first run** (once per instance):
-1. Install with the browser: `python3 install.py <instance> --browser`.
+1. Install with the browser: `python3 ~/tools/openbravo-Agent-kit/install.py <instance> --browser`.
 2. Tomcat running: `python3 .openbravo-kit/bin/ob_deploy.py tomcat start` (or start it in Eclipse).
 3. Start the agent in the instance folder (`cd <instance> && claude`) and check `/mcp` lists `ob-browser` as connected.
 4. Log in once: ask *"open the backoffice login in ob-browser"*, then type your user and password **in the Chromium
@@ -373,7 +374,7 @@ Plain requests work too, outside `/ob-debug`:
 |---|---|---|
 | Logged out (session expired) | The agent stops on the login page and asks you to log in | Type the login in the Chromium window; it continues |
 | "In use by another session (profile lock)" | A second agent session on the same instance holds the browser | Close the other session, or let the agent give you the clicks |
-| `ob-browser` not in `/mcp` | Installed without `--browser`, or the session started before the install | Rerun `install.py <instance> --browser`, restart the agent |
+| `ob-browser` not in `/mcp` | Installed without `--browser`, or the session started before the install | Rerun `python3 ~/tools/openbravo-Agent-kit/install.py <instance> --browser`, restart the agent |
 | Tomcat down | Pages don't load | `ob_deploy.py tomcat start` |
 
 In each case the agent gives you the steps, asks you for the result and the console (F12 → Console), and reads
@@ -455,13 +456,13 @@ its page snapshots and screenshots to `.openbravo-kit/browser/out-ob-browser` / 
 
 ### What it needs
 - node **20 or newer** with `npx` (found on `PATH` or under `~/.nvm`). Without it install skips the browser and says so;
-  install node (`nvm install 20`) and rerun `install.py <instance> --browser`.
+  install node (`nvm install 20`) and rerun `python3 ~/tools/openbravo-Agent-kit/install.py <instance> --browser`.
 - A display (X11 or Wayland) for the window. No display: skip the login step (below) and the skills fall back.
 - Disk and network on first install: Playwright's Chromium (about 150 MB), plus Chromium 117 for a WebSQL POS (about
   150 MB more). The first browser start also downloads `@playwright/mcp` into npm's cache.
 
 ### Setting it up
-1. `python3 install.py <instance> --browser` (or answer **Y** to "Set up a browser for the agent?"; `--no-browser` turns it
+1. `python3 ~/tools/openbravo-Agent-kit/install.py <instance> --browser` (or answer **Y** to "Set up a browser for the agent?"; `--no-browser` turns it
    off; with neither flag and no terminal it stays off). Reruns keep your choice, and with the browser on each rerun
    checks the downloads again (quick when they are already there).
 2. Install decides which POS browser the instance needs, downloads the browsers and writes the agent's files.
@@ -479,7 +480,7 @@ agent's first browser action.
    `cd /path/to/instance && claude` (or `codex`, see [Per agent](#per-agent)). Already in a session when you installed?
    Quit and start it again: the agent loads its browser servers only at session start.
 2. Check they are there (Claude): type `/mcp`; `ob-browser` (and `ob-pos-browser` when the POS needs it) should show as
-   connected. Not listed: rerun `install.py <instance> --browser` and look at the doctor (`/ob-setup`).
+   connected. Not listed: rerun `python3 ~/tools/openbravo-Agent-kit/install.py <instance> --browser` and look at the doctor (`/ob-setup`).
 3. Use it through the skills (`/ob-debug`, `/ob-deploy`, `/ob-customize` open it when they need it), or ask in plain
    words, for example: "open Sales Order in the browser and take a screenshot", "open the POS in the browser and show me
    the console errors", "reproduce the bug in the browser".
@@ -567,7 +568,7 @@ Passwords that end up in the page snapshot files are replaced by `[redacted]` af
 | The agent doesn't know a module or hook | indexes are stale → `/ob-map` |
 | "the agent's browser is in use by another session (profile lock)" | another agent session holds the browser profile → close that session (or its browser window) and retry |
 | The agent's browser is logged out (login page shows) | the session expired → log in again in the browser window; the agent never types the password |
-| Install says no node 20, browser skipped | install node 20+ and rerun `install.py <instance> --browser` |
+| Install says no node 20, browser skipped | install node 20+ and rerun `python3 ~/tools/openbravo-Agent-kit/install.py <instance> --browser` |
 | An error or wrong behaviour in the app, cause unclear, or a fix that didn't hold | `/ob-debug <symptom>`: root cause and reproduction before the next fix |
 
 ## Limits and what it does not do (yet)
