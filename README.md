@@ -1,4 +1,4 @@
-# openbravo-claude-starter
+# Openbravo Agent Kit
 
 Claude Code, Codex and Antigravity setup for any Openbravo ERP / Retail project. It makes the agent a local development
 companion that:
@@ -20,13 +20,31 @@ companion that:
 
 One install per Openbravo instance. The same kit folder can be installed into as many instances as you like.
 
+**Quick start** (Claude Code; replace the paths and prefix with yours):
+```bash
+git clone https://github.com/rajit-promantia/openbravo-Agent-kit.git ~/tools/openbravo-Agent-kit
+python3 ~/tools/openbravo-Agent-kit/install.py /path/to/instance --custom-prefix com.yourcompany --agent claude
+cd /path/to/instance && claude
+```
+then type `/ob-start` in the agent. The steps below explain each line.
+
 ### 1. Get the kit onto the machine
 ```bash
-git clone https://github.com/rajit-promantia/openbravo-claude-starter.git ~/tools/openbravo-claude-starter
+git clone https://github.com/rajit-promantia/openbravo-Agent-kit.git ~/tools/openbravo-Agent-kit
+# or over SSH:
+git clone git@github.com:rajit-promantia/openbravo-Agent-kit.git ~/tools/openbravo-Agent-kit
 ```
-The repo is private: you need access, and git asks for your GitHub login (use a personal access token as the password,
-or SSH: `git@github.com:rajit-promantia/openbravo-claude-starter.git`). Without access, copy the folder instead
-(about 400 KB): `tar czf kit.tgz --exclude=__pycache__ --exclude=.git openbravo-claude-starter`, then `tar xzf kit.tgz -C ~/tools`.
+The repo is private: you need access, and over HTTPS git asks for your GitHub login (use a personal access token as the
+password). Without access, copy the folder from someone who has it (about 400 KB):
+```bash
+# on their machine, in ~/tools:
+tar czf kit.tgz --exclude=__pycache__ --exclude=.git openbravo-Agent-kit
+# on yours:
+mkdir -p ~/tools && tar xzf kit.tgz -C ~/tools
+```
+The repo was called `openbravo-claude-starter` before. An older clone keeps working (GitHub redirects); to point it at
+the new name: `git -C <your clone> remote set-url origin https://github.com/rajit-promantia/openbravo-Agent-kit.git`.
+The folder name does not matter, as long as you use the same path in the `install.py` commands below.
 
 ### 2. Prerequisites
 - Linux (Tomcat process detection), Python 3.9+ (standard library only), and one or more of Claude Code, Codex, Antigravity.
@@ -39,7 +57,7 @@ or SSH: `git@github.com:rajit-promantia/openbravo-claude-starter.git`). Without 
 
 ### 3. Install into the instance
 ```bash
-python3 ~/tools/openbravo-claude-starter/install.py /path/to/instance \
+python3 ~/tools/openbravo-Agent-kit/install.py /path/to/instance \
   --custom-prefix com.yourcompany \
   --catalina-home /path/to/tomcat \
   --java-home /path/to/jdk \
@@ -48,6 +66,10 @@ python3 ~/tools/openbravo-claude-starter/install.py /path/to/instance \
 Repeat `--agent` for more than one: `--agent claude --agent codex`. Without `--agent`, a first install asks which agents
 in a terminal (pressing Enter picks Claude) and installs Claude when there is no terminal; later runs keep the agents
 already installed. See [Supported agents](#supported-agents).
+
+Run from inside the instance, the path can be left out: `cd /path/to/instance && python3 ~/tools/openbravo-Agent-kit/install.py --agent claude`.
+Install also runs the first scan, so it can take a minute on a large instance.
+
 | Option | Meaning |
 |---|---|
 | `--custom-prefix` | javapackage prefix of the project's own modules (repeatable). Needed for custom modules that are real folders in `modules/`; modules linked from repos are detected anyway, and you confirm repo roles later. |
@@ -66,7 +88,10 @@ team's commits. Files the team tracks in git are never edited. Rerunning install
 
 ### 4. First session: `/ob-start`
 ```bash
-cd /path/to/instance && claude      # or: codex, agy
+cd /path/to/instance
+claude      # Claude Code
+codex       # Codex (first time: trust the project and approve the hooks with /hooks, see below)
+agy         # Antigravity
 ```
 Then type `/ob-start` (`$ob-start` in Codex). It takes you from a fresh install to a ready workspace, and resumes where it stopped if run again:
 1. map the installation and confirm which linked repos are yours (`/ob-map`), correct the inferred module roles;
@@ -91,9 +116,31 @@ Until it is finished, every agent session in the instance starts with a one-line
 The agent asks before anything destructive (deletes, git history rewrites, DB drops, `update.database`, `export.database`);
 answer each prompt (Codex blocks most of them instead, see below). Core and vendor files cannot be edited at all; changes go into custom modules.
 
+### Kit scripts from a shell
+The skills call these scripts; you can run them yourself from the instance folder. Where this README writes
+`ob_deploy.py …` or `ob_setup.py …`, it means `python3 .openbravo-kit/bin/ob_deploy.py …` and so on.
+
+| Need | Command |
+|---|---|
+| What the app runs vs the source, server mode | `python3 .openbravo-kit/bin/ob_deploy.py status` |
+| Build with this instance's JDK and Tomcat | `python3 .openbravo-kit/bin/ob_deploy.py ant smartbuild` |
+| Start / stop / restart Tomcat (standalone mode) | `python3 .openbravo-kit/bin/ob_deploy.py tomcat start` (`stop`, `restart`, `status`) |
+| Errors since the last Tomcat start | `python3 .openbravo-kit/bin/ob_deploy.py tomcat logs` |
+| Switch who runs Tomcat | `python3 .openbravo-kit/bin/ob_deploy.py mode standalone` (or `eclipse`) |
+| Environment doctor | `python3 .openbravo-kit/bin/ob_setup.py check` |
+| Link modules from repos (dry run; add `--apply`) | `python3 .openbravo-kit/bin/ob_setup.py link <repo folders>` |
+| DB setup and restore steps | `python3 .openbravo-kit/bin/ob_setup.py commands --dump <file>` |
+| Rescan modules and indexes | `python3 .openbravo-kit/bin/ob_scan.py` |
+| Eclipse check and click steps | `python3 .openbravo-kit/bin/ob_eclipse.py check`, `... steps` |
+
+Each script prints its options with `--help`.
+
 ### 6. Updating the kit
-`git -C ~/tools/openbravo-claude-starter pull` (or copy the newer folder over the old one), then rerun the same
-`install.py` command (or just `install.py /path/to/instance` to keep the installed agents). Generated files are refreshed;
+```bash
+git -C ~/tools/openbravo-Agent-kit pull                          # or copy the newer folder over the old one
+python3 ~/tools/openbravo-Agent-kit/install.py /path/to/instance  # keeps the installed agents and settings
+```
+Rerunning the original `install.py` command with all its options works too. Generated files are refreshed;
 `module-roles.md`, `docs/ob/architecture.md` and `docs/ob/changes/` are never overwritten. New skills (such as `/ob-debug`)
 arrive the same way; an install from before `.openbravo-kit/` (kit files in `.claude/openbravo/`) is migrated in place.
 Restart agent sessions in the instance afterwards so they load the new skills and hooks.
@@ -119,9 +166,9 @@ once your instance builds and runs. It writes `.openbravo-kit/ob-profile.json` a
 ```
 To get the same Openbravo setup as mine (Openbravo <version>):
 1. Get access to: <repo URLs>
-2. Get the kit: git clone https://github.com/rajit-promantia/openbravo-claude-starter.git ~/tools/openbravo-claude-starter
+2. Get the kit: git clone https://github.com/rajit-promantia/openbravo-Agent-kit.git ~/tools/openbravo-Agent-kit
 3. Have the Openbravo instance folder of the same release, then install the kit with the profile:
-   python3 ~/tools/openbravo-claude-starter/install.py <your instance> --profile <path to>/ob-profile.json
+   python3 ~/tools/openbravo-Agent-kit/install.py <your instance> --profile <path to>/ob-profile.json
 4. Open the agent in the instance and type /ob-start (Codex: $ob-start). ...
 ```
 Send the profile, that message and the DB dump (the dump is never inside the profile).
@@ -188,7 +235,7 @@ builds and server steps prompt or fail. Install says "none yet" until `/ob-map` 
 
 ### Switching and using two at once
 ```bash
-python3 ~/tools/openbravo-claude-starter/install.py /path/to/instance --agent claude --yes
+python3 ~/tools/openbravo-Agent-kit/install.py /path/to/instance --agent claude --yes
 ```
 sets the installed agents to exactly the ones listed: new ones are added, the others are removed. The removal lists what
 goes first and asks; `--yes` skips the question (required without a terminal). The new agents are installed first: if one
@@ -545,7 +592,7 @@ Passwords that end up in the page snapshot files are replaced by `[redacted]` af
 
 ## Uninstall
 
-Easiest: `install.py /path/to/instance --agent <the ones to keep> --yes` removes the others (see Supported agents). By hand,
+Easiest: `python3 ~/tools/openbravo-Agent-kit/install.py /path/to/instance --agent <the ones to keep> --yes` removes the others (see Supported agents). By hand,
 close the agent, then in the instance remove `.openbravo-kit/`, the agent folders in the table above (Supported agents), the
 kit's hooks and permissions in `.claude/settings.local.json` (or the whole file if the kit created it), the
 `@.openbravo-kit/rules.md` and `@.openbravo-kit/agent-notes/claude.md` lines in `CLAUDE.local.md` (Claude), and the kit's lines in `.git/info/exclude`. Keep `docs/ob/` if

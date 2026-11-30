@@ -1,4 +1,4 @@
-# Openbravo development rules (from openbravo-claude-starter)
+# Openbravo development rules (from openbravo-Agent-kit)
 
 This workspace customizes Openbravo ERP / Retail. The platform and vendor modules are **not ours**:
 requirements are met by adding or changing *custom modules* that plug into Openbravo's extension points.

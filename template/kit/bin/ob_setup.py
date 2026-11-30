@@ -698,9 +698,9 @@ def cmd_profile_export(cfg, a):
         "To get the same Openbravo setup as mine"
         + (f" (Openbravo {profile['platform']['openbravo']}):" if profile["platform"]["openbravo"] else ":"),
         "1. Get access to: " + (", ".join(access) if access else "the project's repos"),
-        "2. Get the kit: git clone https://github.com/rajit-promantia/openbravo-claude-starter.git ~/tools/openbravo-claude-starter",
+        "2. Get the kit: git clone https://github.com/rajit-promantia/openbravo-Agent-kit.git ~/tools/openbravo-Agent-kit",
         "3. Have the Openbravo instance folder of the same release, then install the kit with the profile:",
-        f"   python3 ~/tools/openbravo-claude-starter/install.py <your instance> --profile <path to>/{out.name}",
+        f"   python3 ~/tools/openbravo-Agent-kit/install.py <your instance> --profile <path to>/{out.name}",
         "4. Open the agent in the instance and type /ob-start (Codex: $ob-start). It applies the profile, then walks",
         "   you through the clones, DB restore, first build and login."]))
     return 0

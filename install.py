@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the Openbravo Claude starter pack into an instance and run the first scan.
+"""Install the Openbravo Agent Kit into an instance and run the first scan.
 
   python3 install.py <instance root> [--agent claude|codex|antigravity ...] [--yes] [--allow-unguarded]
                      [--browser | --no-browser]

@@ -140,8 +140,8 @@ def git_exclude(ws: Path, paths):
     new = [w for w in (f"/{prefix}{p}" for p in paths) if w not in lines]
     if new:
         excl.parent.mkdir(parents=True, exist_ok=True)
-        if "# openbravo-claude-starter (local files)" not in lines:
-            new.insert(0, "# openbravo-claude-starter (local files)")
+        if "# openbravo-Agent-kit (local files)" not in lines:
+            new.insert(0, "# openbravo-Agent-kit (local files)")
         excl.write_text("\n".join(lines + new) + "\n")
     return excl
 
