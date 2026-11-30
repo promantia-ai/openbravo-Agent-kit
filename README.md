@@ -270,6 +270,68 @@ reads the console and network calls, and asks you before any Complete/Post/Pay-t
 it gives you the steps, asks for the result (and the browser console for POS), then reads the logs. The notes stay in `docs/ob/changes/<ticket>-<slug>/`
 (`diagnosis.md`, `plan.md`, `implementation.md`); `/ob-debug <same ticket>` resumes from them.
 
+### Example: `/ob-debug` with the browser
+
+The browser is a [Playwright MCP](https://github.com/microsoft/playwright-mcp) server (`ob-browser`, plus
+`ob-pos-browser` for a WebSQL POS) that the kit installs for the agent. Playwright drives a real Chromium window on your
+desktop; the agent sees each page as a snapshot (the page's text and controls), and can take screenshots and read the
+browser console and network calls. It is limited to this instance's `http://localhost:<port>/<context>/`.
+
+**Before the first run** (once per instance):
+1. Install with the browser: `python3 install.py <instance> --browser`.
+2. Tomcat running: `python3 .openbravo-kit/bin/ob_deploy.py tomcat start` (or start it in Eclipse).
+3. Start the agent in the instance folder (`cd <instance> && claude`) and check `/mcp` lists `ob-browser` as connected.
+4. Log in once: ask *"open the backoffice login in ob-browser"*, then type your user and password **in the Chromium
+   window**, not in the chat. The profile keeps the session, so later runs start logged in. `/ob-start` does this step
+   for you on a new instance.
+
+The tickets below are made-up examples of the flow.
+
+**A backoffice bug.** You type:
+```
+/ob-debug TCK-812 Completing a sales order for business partner "Store 0123" shows "No price list version found",
+other partners complete fine, since the 28 Nov deploy
+```
+What happens, step by step:
+
+| Step | What the agent does | What you see / do |
+|---|---|---|
+| 1. Symptom | Writes the symptom into `docs/ob/changes/TCK-812-.../diagnosis.md`; reads `ob_deploy.py tomcat logs` | Answers one question if the role/org or record is missing |
+| 1. Evidence | Opens *Sales Order* in `ob-browser`, filters to a draft order of Store 0123, reads the browser console and the network call behind the error (the response body has the server message) | The Chromium window moves through the screens; nothing is clicked that changes data |
+| 2. Trace | Follows the code from the error text: the Complete process, the price list lookup, the custom module's hooks (`ob-tracer` agent) | Nothing |
+| 3. Cases | Lists each condition that can give this exact error: no valid version for the order date, inactive price list, partner's price list in another org, a custom hook replacing the price list... and checks each with a `SELECT` or a screen | Reads the cases table in `diagnosis.md` |
+| 4. Reproduction | Builds the shortest failing steps and a near variant (another partner, same order date). Runs them in the browser. When it reaches **Complete**, it stops: | **The agent's prompt asks before the Complete click.** You approve (local dev DB) or decline and click it yourself |
+| 4. Proof | Takes a screenshot of the failing run and of the near variant, reads the console and `tomcat logs` after each, and copies the screenshots from `.openbravo-kit/browser/out-ob-browser/` to `docs/ob/changes/TCK-812-.../` | Screenshots you can attach to the ticket |
+| 5. Plan | Writes the root cause (`file:line`, the condition) and the fix into `plan.md` | **You approve the plan**; nothing is changed before this |
+| 6. Verify | After the fix (`/ob-customize`, `/ob-deploy`), runs the same steps again: the failing case now completes, the near variant still does | Before and after screenshots in the same folder |
+
+**A POS bug.** Same flow, in `ob-pos-browser` when the POS needs the old Chromium (WebSQL, for example 19Q3):
+```
+/ob-debug POS terminal VBS-1 freezes on "Pay" when the receipt has a gift card line, no error on screen
+```
+The agent opens `/<context>/web/org.openbravo.retail.posterminal/`, builds the receipt, reads the **console** (where
+POS JavaScript errors and hook failures show) and the **network** calls (the order sync request and its response), and
+asks you before **Pay**. Sync errors are then checked in *Errors While Importing POS Data* in `ob-browser`. The POS
+terminal must already be linked in the agent's POS profile (`/ob-start` step); the agent never types the terminal key
+or password.
+
+Plain requests work too, outside `/ob-debug`:
+- "open Goods Receipt 1000234 in the browser and show me the console errors"
+- "open the POS, add product 4512 and take a screenshot of the receipt"
+- "show me the network calls when I click Process on this invoice" (it asks before the click)
+
+**When the browser can't be used**, `/ob-debug` keeps going without it:
+
+| Situation | What you see | What to do |
+|---|---|---|
+| Logged out (session expired) | The agent stops on the login page and asks you to log in | Type the login in the Chromium window; it continues |
+| "In use by another session (profile lock)" | A second agent session on the same instance holds the browser | Close the other session, or let the agent give you the clicks |
+| `ob-browser` not in `/mcp` | Installed without `--browser`, or the session started before the install | Rerun `install.py <instance> --browser`, restart the agent |
+| Tomcat down | Pages don't load | `ob_deploy.py tomcat start` |
+
+In each case the agent gives you the steps, asks you for the result and the console (F12 → Console), and reads
+`tomcat logs` itself.
+
 ## What each change needs to show up
 
 `/ob-deploy` works this out from the files changed since the last deploy; for reference:
