@@ -130,7 +130,8 @@ class TextNeutral(unittest.TestCase):
              "bin/ob_agents.py": "install code for the Claude agent",
              "bin/ob_hook.py": "Claude adapter: env var and the `! <command>` deny reason",
              "bin/guard_core.py": "protects Claude's own settings files",
-             "bin/ob_status.py": "reads CLAUDE_PROJECT_DIR as a fallback"}
+             "bin/ob_status.py": "reads CLAUDE_PROJECT_DIR as a fallback",
+             "global/ob-install/SKILL.md": "maps the agent running it (Claude Code, Codex, Antigravity) to --agent"}
 
     def test_text_is_agent_neutral(self):
         import tokenize

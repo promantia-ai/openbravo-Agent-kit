@@ -536,7 +536,7 @@ class SetupTest(unittest.TestCase):
         self.assertFalse(any("setup profile" in t for t in ob_status.open_steps(self.out, self.ob / "docs/ob/architecture.md")))
         _, out = quiet(ob_setup.cmd_profile_export, self.cfg, Namespace(out=None))
         self.assertIn("same Openbravo setup as mine", out)
-        self.assertIn("install.py <your instance> --profile <path to>/ob-profile.json", out)
+        self.assertIn("/ob-install --profile <path to>/ob-profile.json", out)
         self.assertIn("type /ob-start", out)
 
     def test_profile_waits_in_the_reminder_until_applied(self):

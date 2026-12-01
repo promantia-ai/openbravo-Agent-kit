@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """Install the Openbravo Agent Kit into an instance and run the first scan.
 
+  python3 install.py --global [--agent claude|codex|antigravity ...]
   python3 install.py <instance root> [--agent claude|codex|antigravity ...] [--yes] [--allow-unguarded]
                      [--browser | --no-browser]
                      [--custom-prefix PREFIX ...] [--catalina-home DIR] [--java-home DIR]
                      [--server-mode standalone|eclipse] [--profile FILE] [--custom PATH ...] [--openbravo PATH]
+
+--global: once per machine, no instance needed. Adds the /ob-install command ($ob-install in Codex) to each agent's
+user-level skills, pointing at this kit folder: the agents given with --agent, else every agent whose folder is in your
+home (~/.claude, ~/.codex, ~/.gemini). /ob-install takes the flags below and runs this script for the current instance.
+Rerun it after moving the kit folder.
 
 --agent: the agents this instance is set up for (repeat for several). Agents newly listed are added; recorded agents not
 listed are removed after a confirmation listing what goes (--yes skips it). No --agent keeps the recorded set; a first
@@ -246,9 +252,28 @@ def setup_browser(cfg, a, desired):
     print("\n".join(ob_browser.install_browsers(cfg)))
 
 
+GLOBAL_SKILLS = {"claude": "~/.claude/skills", "codex": "~/.agents/skills", "antigravity": "~/.gemini/config/skills"}
+AGENT_HOMES = {"claude": "~/.claude", "codex": "~/.codex", "antigravity": "~/.gemini"}
+
+
+def install_global(agents):
+    """--global: the /ob-install skill in each agent's user-level skills, pointing at this kit folder."""
+    agents = agents or [n for n in AGENTS if Path(AGENT_HOMES[n]).expanduser().is_dir()] or ["claude"]
+    text = (ROOT_SRC / "global/ob-install/SKILL.md").read_text().replace("{{KIT}}", str(ROOT_SRC.parent))
+    for n in dict.fromkeys(agents):
+        dest = Path(GLOBAL_SKILLS[n]).expanduser() / "ob-install/SKILL.md"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text)
+        print(f"{n}: /ob-install added ({dest})")
+    print("\nNext, in each Openbravo instance: start the agent there and type /ob-install ($ob-install in Codex), "
+          "with install.py's flags if you want (`/ob-install --help` lists them).")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("workspace", nargs="?", default=".")
+    ap.add_argument("--global", dest="global_", action="store_true",
+                    help="once per machine: add the /ob-install command to the agents' user-level skills")
     ap.add_argument("--custom", action="append", default=[])
     ap.add_argument("--openbravo")
     ap.add_argument("--custom-prefix", action="append", default=[])
@@ -266,6 +291,8 @@ def main():
                     help="install an agent even when its safety hooks cannot be written; also runs Codex's browser "
                          "without the kit's guard")
     a = ap.parse_args()
+    if a.global_:
+        return install_global(a.agent)
     ws = Path(a.workspace).resolve()
     if not ws.is_dir():
         sys.exit(f"Not a directory: {ws}")

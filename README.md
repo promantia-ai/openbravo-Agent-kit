@@ -20,13 +20,17 @@ companion that:
 
 One install per Openbravo instance. The same kit folder can be installed into as many instances as you like.
 
-**Quick start** (Claude Code; replace the paths and prefix with yours):
+**Quick start.** Once per machine:
 ```bash
 git clone https://github.com/rajit-promantia/openbravo-Agent-kit.git ~/tools/openbravo-Agent-kit
-python3 ~/tools/openbravo-Agent-kit/install.py /path/to/instance --custom-prefix com.yourcompany --agent claude
-cd /path/to/instance && claude
+python3 ~/tools/openbravo-Agent-kit/install.py --global
 ```
-then type `/ob-start` in the agent. The steps below explain each line.
+Then for each instance, start the agent there (`cd /path/to/instance && claude`, or `codex`, `agy`) and type:
+```
+/ob-install
+```
+Start a new agent session in the instance when it is done and type `/ob-start`. The steps below explain each one.
+In Codex, commands start with `$` instead of `/` (`$ob-install`, `$ob-start`).
 
 ### 1. Get the kit onto the machine
 ```bash
@@ -55,7 +59,34 @@ The folder name does not matter, as long as you use the same path in the `instal
 - The instance: the folder with `src-core/` and `build.xml`, with the project's repos cloned and their modules linked
   into `modules/` the way the team normally does it (any number of repos; a team link script is fine).
 
-### 3. Install into the instance
+### 3. Install into the instance: `/ob-install`
+**Once per machine**, make the `/ob-install` command available in every folder:
+```bash
+python3 ~/tools/openbravo-Agent-kit/install.py --global
+```
+It adds the command to the user-level skills of each agent found in your home folder (`~/.claude/skills`,
+`~/.agents/skills` for Codex, `~/.gemini/config/skills` for Antigravity); `--global --agent codex` picks them yourself.
+The command remembers where the kit folder is: rerun `--global` if you move it.
+
+**Then in each instance**, start the agent in the instance folder and type `/ob-install`, with any of the options below
+in the same syntax:
+```
+/ob-install
+/ob-install --custom-prefix com.yourcompany --catalina-home /opt/tomcat --java-home /usr/lib/jvm/java-8 --agent claude
+/ob-install --agent claude --agent codex --server-mode standalone --no-browser
+/ob-install --profile ~/Downloads/ob-profile.json
+/ob-install --help
+```
+Options you give are used as they are. For the rest, the agent looks at the instance (custom module folders, a running
+Tomcat, `$CATALINA_HOME`, `$JAVA_HOME`, installed JDKs), shows the values it proposes, and asks which agents, who runs
+Tomcat and whether to set up the browser. It shows the full command and runs it only when you agree. With every option
+given, it asks nothing but that confirmation. In an instance that already has the kit, `/ob-install` updates it and keeps
+the agents and settings already installed.
+
+When it is done, **start a new agent session** in the instance: skills and safety hooks installed during a session only
+load in the next one.
+
+**Without the agent** (scripts, CI, or before any agent works), `install.py` takes the same options directly:
 ```bash
 python3 ~/tools/openbravo-Agent-kit/install.py /path/to/instance \
   --custom-prefix com.yourcompany \
@@ -63,12 +94,10 @@ python3 ~/tools/openbravo-Agent-kit/install.py /path/to/instance \
   --java-home /path/to/jdk \
   --agent claude
 ```
-Repeat `--agent` for more than one: `--agent claude --agent codex`. Without `--agent`, a first install asks which agents
-in a terminal (pressing Enter picks Claude) and installs Claude when there is no terminal; later runs keep the agents
-already installed. See [Supported agents](#supported-agents).
-
-Run from inside the instance, the path can be left out: `cd /path/to/instance && python3 ~/tools/openbravo-Agent-kit/install.py --agent claude`.
-Install also runs the first scan, so it can take a minute on a large instance.
+Run from inside the instance, the path can be left out. Without `--agent`, a first install asks which agents in a
+terminal (pressing Enter picks Claude) and installs Claude when there is no terminal; later runs keep the agents already
+installed. See [Supported agents](#supported-agents). Install also runs the first scan, so it can take a minute on a
+large instance.
 
 | Option | Meaning |
 |---|---|
@@ -138,10 +167,11 @@ Each script prints its options with `--help`.
 
 ### 6. Updating the kit
 ```bash
-git -C ~/tools/openbravo-Agent-kit pull                          # or copy the newer folder over the old one
-python3 ~/tools/openbravo-Agent-kit/install.py /path/to/instance  # keeps the installed agents and settings
+git -C ~/tools/openbravo-Agent-kit pull      # or copy the newer folder over the old one
+python3 ~/tools/openbravo-Agent-kit/install.py --global   # refreshes /ob-install itself
 ```
-Rerunning the original `install.py` command with all its options works too. Generated files are refreshed;
+Then type `/ob-install` in each instance (or run `python3 ~/tools/openbravo-Agent-kit/install.py /path/to/instance`): it
+keeps the installed agents and settings. Rerunning the original command with all its options works too. Generated files are refreshed;
 `module-roles.md`, `docs/ob/architecture.md` and `docs/ob/changes/` are never overwritten. New skills (such as `/ob-debug`)
 arrive the same way; an install from before `.openbravo-kit/` (kit files in `.claude/openbravo/`) is migrated in place.
 Restart agent sessions in the instance afterwards so they load the new skills and hooks.
@@ -158,7 +188,7 @@ Once one instance is set up, a colleague can get the same setup on theirs withou
 flowchart LR
   A[Your instance] -->|/ob-setup share my setup| P[ob-profile.json]
   D[(DB dump)] -.->|shared separately| B
-  P -->|install.py --profile| B[Colleague's instance]
+  P -->|/ob-install --profile| B[Colleague's instance]
   B -->|/ob-start| S[clone / checkout · links · properties · notes · restore · build]
 ```
 
@@ -167,14 +197,16 @@ once your instance builds and runs. It writes `.openbravo-kit/ob-profile.json` a
 ```
 To get the same Openbravo setup as mine (Openbravo <version>):
 1. Get access to: <repo URLs>
-2. Get the kit: git clone https://github.com/rajit-promantia/openbravo-Agent-kit.git ~/tools/openbravo-Agent-kit
-3. Have the Openbravo instance folder of the same release, then install the kit with the profile:
-   python3 ~/tools/openbravo-Agent-kit/install.py <your instance> --profile <path to>/ob-profile.json
-4. Open the agent in the instance and type /ob-start (Codex: $ob-start). ...
+2. Get the kit, once per machine:
+   git clone https://github.com/rajit-promantia/openbravo-Agent-kit.git ~/tools/openbravo-Agent-kit
+   python3 ~/tools/openbravo-Agent-kit/install.py --global
+3. Have the Openbravo instance folder of the same release. Open the agent in it and type
+   /ob-install --profile <path to>/ob-profile.json   (Codex: $ob-install)
+4. Start a new agent session in the instance and type /ob-start (Codex: $ob-start). ...
 ```
 Send the profile, that message and the DB dump (the dump is never inside the profile).
 
-**The colleague:** follows the message. Installing the kit is the only command they type by hand. `--profile` copies the
+**The colleague:** follows the message. Getting the kit onto the machine is the only command they type by hand. `--profile` copies the
 profile into `.openbravo-kit/` and takes your custom prefixes and server mode, so no other flags are needed. From then on:
 - every agent session starts with a reminder that a setup profile is waiting, until it is applied;
 - `/ob-start` finds the profile by itself (or `/ob-start <file>` for one kept elsewhere), asks where their clones are,
@@ -235,10 +267,10 @@ builds and server steps prompt or fail. Install says "none yet" until `/ob-map` 
 `agy` in auto mode does not ask by itself (it ran `update.database` unprompted): the kit hook is what stops risky commands.
 
 ### Switching and using two at once
-```bash
-python3 ~/tools/openbravo-Agent-kit/install.py /path/to/instance --agent claude --yes
 ```
-sets the installed agents to exactly the ones listed: new ones are added, the others are removed. The removal lists what
+/ob-install --agent claude --yes
+```
+(or `python3 ~/tools/openbravo-Agent-kit/install.py /path/to/instance --agent claude --yes` from a shell) sets the installed agents to exactly the ones listed: new ones are added, the others are removed. The removal lists what
 goes first and asks; `--yes` skips the question (required without a terminal). The new agents are installed first: if one
 of them fails, nothing is removed and the old agent stays installed. Kept: module roles, repo roles, notes, server
 mode and `/ob-start` progress, because they live in `.openbravo-kit/` and `docs/ob/`, so the new agent carries on where the
@@ -326,7 +358,7 @@ desktop; the agent sees each page as a snapshot (the page's text and controls), 
 browser console and network calls. It is limited to this instance's `http://localhost:<port>/<context>/`.
 
 **Before the first run** (once per instance):
-1. Install with the browser: `python3 ~/tools/openbravo-Agent-kit/install.py <instance> --browser`.
+1. Install with the browser: `/ob-install --browser` (or `install.py <instance> --browser` from a shell).
 2. Tomcat running: `python3 .openbravo-kit/bin/ob_deploy.py tomcat start` (or start it in Eclipse).
 3. Start the agent in the instance folder (`cd <instance> && claude`) and check `/mcp` lists `ob-browser` as connected.
 4. Log in once: ask *"open the backoffice login in ob-browser"*, then type your user and password **in the Chromium
@@ -374,7 +406,7 @@ Plain requests work too, outside `/ob-debug`:
 |---|---|---|
 | Logged out (session expired) | The agent stops on the login page and asks you to log in | Type the login in the Chromium window; it continues |
 | "In use by another session (profile lock)" | A second agent session on the same instance holds the browser | Close the other session, or let the agent give you the clicks |
-| `ob-browser` not in `/mcp` | Installed without `--browser`, or the session started before the install | Rerun `python3 ~/tools/openbravo-Agent-kit/install.py <instance> --browser`, restart the agent |
+| `ob-browser` not in `/mcp` | Installed without `--browser`, or the session started before the install | Rerun `/ob-install --browser`, restart the agent |
 | Tomcat down | Pages don't load | `ob_deploy.py tomcat start` |
 
 In each case the agent gives you the steps, asks you for the result and the console (F12 → Console), and reads
@@ -456,13 +488,13 @@ its page snapshots and screenshots to `.openbravo-kit/browser/out-ob-browser` / 
 
 ### What it needs
 - node **20 or newer** with `npx` (found on `PATH` or under `~/.nvm`). Without it install skips the browser and says so;
-  install node (`nvm install 20`) and rerun `python3 ~/tools/openbravo-Agent-kit/install.py <instance> --browser`.
+  install node (`nvm install 20`) and rerun `/ob-install --browser`.
 - A display (X11 or Wayland) for the window. No display: skip the login step (below) and the skills fall back.
 - Disk and network on first install: Playwright's Chromium (about 150 MB), plus Chromium 117 for a WebSQL POS (about
   150 MB more). The first browser start also downloads `@playwright/mcp` into npm's cache.
 
 ### Setting it up
-1. `python3 ~/tools/openbravo-Agent-kit/install.py <instance> --browser` (or answer **Y** to "Set up a browser for the agent?"; `--no-browser` turns it
+1. `/ob-install --browser` (or answer **Y** to "Set up a browser for the agent?"; `--no-browser` turns it
    off; with neither flag and no terminal it stays off). Reruns keep your choice, and with the browser on each rerun
    checks the downloads again (quick when they are already there).
 2. Install decides which POS browser the instance needs, downloads the browsers and writes the agent's files.
@@ -480,7 +512,7 @@ agent's first browser action.
    `cd /path/to/instance && claude` (or `codex`, see [Per agent](#per-agent)). Already in a session when you installed?
    Quit and start it again: the agent loads its browser servers only at session start.
 2. Check they are there (Claude): type `/mcp`; `ob-browser` (and `ob-pos-browser` when the POS needs it) should show as
-   connected. Not listed: rerun `python3 ~/tools/openbravo-Agent-kit/install.py <instance> --browser` and look at the doctor (`/ob-setup`).
+   connected. Not listed: rerun `/ob-install --browser` and look at the doctor (`/ob-setup`).
 3. Use it through the skills (`/ob-debug`, `/ob-deploy`, `/ob-customize` open it when they need it), or ask in plain
    words, for example: "open Sales Order in the browser and take a screenshot", "open the POS in the browser and show me
    the console errors", "reproduce the bug in the browser".
@@ -568,7 +600,7 @@ Passwords that end up in the page snapshot files are replaced by `[redacted]` af
 | The agent doesn't know a module or hook | indexes are stale → `/ob-map` |
 | "the agent's browser is in use by another session (profile lock)" | another agent session holds the browser profile → close that session (or its browser window) and retry |
 | The agent's browser is logged out (login page shows) | the session expired → log in again in the browser window; the agent never types the password |
-| Install says no node 20, browser skipped | install node 20+ and rerun `python3 ~/tools/openbravo-Agent-kit/install.py <instance> --browser` |
+| Install says no node 20, browser skipped | install node 20+ and rerun `/ob-install --browser` |
 | An error or wrong behaviour in the app, cause unclear, or a fix that didn't hold | `/ob-debug <symptom>`: root cause and reproduction before the next fix |
 
 ## Limits and what it does not do (yet)
@@ -593,7 +625,7 @@ Passwords that end up in the page snapshot files are replaced by `[redacted]` af
 
 ## Uninstall
 
-Easiest: `python3 ~/tools/openbravo-Agent-kit/install.py /path/to/instance --agent <the ones to keep> --yes` removes the others (see Supported agents). By hand,
+Easiest: `/ob-install --agent <the ones to keep> --yes` (or the same options to `install.py`) removes the others (see Supported agents). By hand,
 close the agent, then in the instance remove `.openbravo-kit/`, the agent folders in the table above (Supported agents), the
 kit's hooks and permissions in `.claude/settings.local.json` (or the whole file if the kit created it), the
 `@.openbravo-kit/rules.md` and `@.openbravo-kit/agent-notes/claude.md` lines in `CLAUDE.local.md` (Claude), and the kit's lines in `.git/info/exclude`. Keep `docs/ob/` if
@@ -626,6 +658,7 @@ The full guide is installed with the kit as `.openbravo-kit/eclipse-guide.md`
 
 | Skill | Does |
 |---|---|
+| `/ob-install` | machine-wide (from `install.py --global`): install or update the kit in the current instance, taking `install.py`'s options; detects and confirms the ones not given |
 | `/ob-start` | first session / onboarding: applies a waiting setup profile, runs the steps below in order, records project context, resumable |
 | `/ob-map` | scan, confirm repo roles, write module roles, summary of risks and environment |
 | `/ob-customize` | requirement → plan.md (with core/vendor example) → implement in a custom module → `/ob-deploy` → review → implementation.md |

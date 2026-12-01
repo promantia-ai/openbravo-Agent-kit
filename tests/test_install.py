@@ -48,6 +48,22 @@ class InstallTest(unittest.TestCase):
     AGY = (".agents/hooks.json", ".agents/rules/openbravo.md")
     SHARED_SKILL = ".agents/skills/ob-start/SKILL.md"
 
+    def test_global_adds_ob_install_per_agent_found(self):
+        home = self.t / "home"
+        (home / ".claude").mkdir(parents=True)
+        (home / ".gemini").mkdir()
+        r = subprocess.run([sys.executable, str(ROOT / "install.py"), "--global"], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, env=dict(os.environ, HOME=str(home)))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for rel in (".claude/skills", ".gemini/config/skills"):
+            text = (home / rel / "ob-install/SKILL.md").read_text()
+            self.assertIn(f'python3 "{ROOT}/install.py"', text)
+            self.assertNotIn("{{KIT}}", text)
+        self.assertFalse((home / ".agents").exists())  # no ~/.codex: Codex not set up
+        r = subprocess.run([sys.executable, str(ROOT / "install.py"), "--global", "--agent", "codex"],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, env=dict(os.environ, HOME=str(home)))
+        self.assertTrue((home / ".agents/skills/ob-install/SKILL.md").is_file(), r.stdout + r.stderr)
+
     def test_instance_path_with_quote_refused_before_writing(self):
         for name in ("it's", 'say"hi', "cost$1", "back`tick", "back\\slash"):
             with self.subTest(name=name):
