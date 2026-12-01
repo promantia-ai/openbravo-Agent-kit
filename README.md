@@ -16,6 +16,34 @@ companion that:
    (old Chromium when the POS needs WebSQL) to reproduce and check changes; you log in, it never types a password.
 7. **Keeps local notes**: architecture overview and a plan/diagnosis/implementation record per change.
 
+## Contents
+
+- [Getting started](#getting-started-any-machine-any-openbravo-project)
+  - [1. Get the kit onto the machine](#1-get-the-kit-onto-the-machine)
+  - [2. Prerequisites](#2-prerequisites)
+  - [3. Install into the instance: `/ob-install`](#3-install-into-the-instance-ob-install)
+  - [4. First session: `/ob-start`](#4-first-session-ob-start)
+  - [5. Daily use](#5-daily-use)
+  - [Kit scripts from a shell](#kit-scripts-from-a-shell)
+  - [Prerequisite versions](#prerequisite-versions)
+  - [6. Updating the kit](#6-updating-the-kit)
+  - [7. When to rescan (`/ob-map`)](#7-when-to-rescan-ob-map)
+  - [8. Same setup on a colleague's machine](#8-same-setup-on-a-colleagues-machine-setup-profile)
+- [Supported agents](#supported-agents)
+- [How a change flows (`/ob-customize`)](#how-a-change-flows-ob-customize)
+- [How a bug is debugged (`/ob-debug`)](#how-a-bug-is-debugged-ob-debug)
+- [What each change needs to show up](#what-each-change-needs-to-show-up)
+- [Safety in detail](#safety-in-detail)
+- [The agent's browser](#the-agents-browser)
+- [Troubleshooting](#troubleshooting)
+- [Limits and what it does not do (yet)](#limits-and-what-it-does-not-do-yet)
+- [Uninstall](#uninstall)
+- [Two ways to run Tomcat (`server_mode`)](#two-ways-to-run-tomcat-server_mode)
+- [Using Eclipse (optional)](#using-eclipse-optional)
+- [Commands](#commands)
+- [What it adds](#what-it-adds)
+- [Test](#test)
+
 ## Getting started (any machine, any Openbravo project)
 
 One install per Openbravo instance. The same kit folder can be installed into as many instances as you like.
