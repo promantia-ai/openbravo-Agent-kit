@@ -6,6 +6,12 @@
                      [--browser | --no-browser]
                      [--custom-prefix PREFIX ...] [--catalina-home DIR] [--java-home DIR]
                      [--server-mode standalone|eclipse] [--profile FILE] [--custom PATH ...] [--openbravo PATH]
+                     [--require NAME=VERSION ...] [--ant-home DIR]
+
+--require: the versions this project needs, as the developer knows them (java=11, ant=1.10, tomcat=9.0,
+postgresql=10, node=20; partial versions name a release line). Recorded in config.json; the doctor compares what is
+installed and gives the fix, and `ob_runtimes.py install` downloads JDK, ant, Tomcat or node into ~/tools/ob-runtimes.
+A setup profile's JDK and Tomcat versions are used when none are given. --ant-home: the ant to build with.
 
 --global: once per machine, no instance needed. Adds the /ob-install command ($ob-install in Codex) to each agent's
 user-level skills, pointing at this kit folder: the agents given with --agent, else every agent whose folder is in your
@@ -40,6 +46,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+if sys.version_info < (3, 9):  # before the kit's modules load: they need 3.9
+    sys.exit(f"The kit needs Python 3.9 or newer; this is {sys.version.split()[0]} ({sys.executable}). Install a newer "
+             "python3 (Ubuntu/Debian: sudo apt install python3) and rerun with it.")
+
 ROOT_SRC = Path(__file__).resolve().parent / "template"
 KIT_SRC = ROOT_SRC / "kit"
 IMPORT_LINE = "@.openbravo-kit/rules.md"
@@ -48,6 +58,7 @@ _SCRIPTS = ("guard_core", "guard_bash", "ob_sync", "ob_status")
 sys.path.insert(0, str(KIT_SRC / "bin"))
 import ob_agents  # noqa: E402  (each agent's layer; the Claude entries below come from it)
 import ob_browser  # noqa: E402
+import ob_runtimes  # noqa: E402
 from ob_agents import AGENTS  # noqa: E402
 
 
@@ -269,6 +280,27 @@ def install_global(agents):
           "with install.py's flags if you want (`/ob-install --help` lists them).")
 
 
+def preflight(cfg):
+    """After install: the prerequisites against the versions asked for, and tools not found at all. Warnings only:
+    they do not have to work yet (/ob-start and the doctor help)."""
+    missing = [t for t in ("git", "psql", "pg_restore") if not shutil.which(t)]
+    if not ob_runtimes.found("ant", cfg):
+        missing.append("ant")
+    if not ob_runtimes.found("java", cfg):
+        missing.append("a JDK")
+    if not sys.platform.startswith("linux"):
+        print(f"\nNOTE: the kit is made for Linux; on {sys.platform} Tomcat detection and some checks do not work.")
+    ok, probs = ob_runtimes.report(cfg, cfg.get("requirements") or {}, kit_bin=".openbravo-kit/bin")
+    if missing or probs:
+        print("\nPrerequisites to sort out (/ob-start helps; `python3 .openbravo-kit/bin/ob_runtimes.py check` lists them):")
+        for m in missing:
+            print(f"  - {m}: not found")
+        for x in probs:
+            print("  - " + x)
+    elif ok:
+        print("\nPrerequisites: " + "; ".join(ok))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("workspace", nargs="?", default=".")
@@ -280,6 +312,9 @@ def main():
     ap.add_argument("--catalina-home", help="Tomcat this instance deploys to (else $CATALINA_HOME)")
     ap.add_argument("--catalina-base")
     ap.add_argument("--java-home", help="JDK for ant/Tomcat (else $JAVA_HOME)")
+    ap.add_argument("--ant-home", help="ant to build with (else the one on PATH)")
+    ap.add_argument("--require", action="append", default=[], metavar="NAME=VERSION",
+                    help="a version the project needs: java=11, ant=1.10, tomcat=9.0, postgresql=10, node=20 (repeatable)")
     ap.add_argument("--server-mode", choices=["standalone", "eclipse"],
                     help="who runs Tomcat (asked when omitted in a terminal; default standalone)")
     ap.add_argument("--profile", help="setup profile from a colleague's instance; /ob-start applies it")
@@ -296,6 +331,12 @@ def main():
     ws = Path(a.workspace).resolve()
     if not ws.is_dir():
         sys.exit(f"Not a directory: {ws}")
+    try:
+        requires = ob_runtimes.parse_requires(a.require)
+    except ValueError as e:
+        sys.exit(f"{e}; nothing was changed.")
+    if a.ant_home and not Path(a.ant_home, "bin/ant").is_file():
+        sys.exit(f"--ant-home {a.ant_home}: no bin/ant there; nothing was changed.")
     profile = None
     if a.profile:  # checked before anything is written
         try:
@@ -307,6 +348,8 @@ def main():
         a.custom_prefix = a.custom_prefix or [p for p in profile.get("custom_prefixes") or [] if isinstance(p, str)]
         if not a.server_mode and profile.get("server_mode") in ("standalone", "eclipse"):
             a.server_mode = profile["server_mode"]
+        for name, v in ob_runtimes.from_profile(profile).items():  # the colleague's versions; --require wins
+            requires.setdefault(name, v)
     if re.search(r"[\"'`\\$]", str(ws)):  # the agents' hook commands are shell strings (ob_agents.hook_command)
         sys.exit(f"The instance path {ws} has a character the agents' hook commands cannot carry (' \" ` \\ $). "
                  "Rename or move the folder and rerun; nothing was changed.")
@@ -366,6 +409,10 @@ def main():
         cfg["openbravo_root"] = ob
     if a.custom_prefix:
         cfg["custom_prefixes"] = a.custom_prefix
+    if requires:
+        cfg["requirements"] = {**(cfg.get("requirements") or {}), **requires}
+    if a.ant_home:
+        cfg.setdefault("runtimes", {})["ant_home"] = str(Path(a.ant_home).resolve())
     cli = {f: str(Path(getattr(a, f)).resolve())
            for f in ("catalina_home", "catalina_base", "java_home") if getattr(a, f)}
     if cli and cfg.get("openbravo_root"):
@@ -403,6 +450,7 @@ def main():
           + " checks the environment, gets the first build running and records the project context, resuming where it left off.\nThe edit guard is active; OB_ALLOW_CORE_EDIT=1 before starting the agent"
           " unblocks edits on core (shell writes and destructive commands still stop).")
     print("Restart any running agent session in this instance.")
+    preflight(cfg)
     if failed:
         sys.exit(f"Not installed: {', '.join(failed)} (see above).")
 

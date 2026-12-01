@@ -51,6 +51,10 @@ def ant_env(cfg):
             env[var] = t[key]
     if t.get("java_home"):
         env["PATH"] = str(Path(t["java_home"], "bin")) + os.pathsep + env.get("PATH", "")
+    ant_home = (cfg.get("runtimes") or {}).get("ant_home")  # an ant the kit downloaded (ob_runtimes.py install ant)
+    if ant_home:
+        env["ANT_HOME"] = ant_home
+        env["PATH"] = str(Path(ant_home, "bin")) + os.pathsep + env["PATH"]
     return env
 
 

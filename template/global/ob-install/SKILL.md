@@ -1,6 +1,6 @@
 ---
 name: ob-install
-description: Install or update the Openbravo Agent Kit in the current Openbravo instance, taking the same flags as install.py (--custom-prefix, --catalina-home, --catalina-base, --java-home, --agent, --server-mode, --browser/--no-browser, --profile, --yes, --allow-unguarded). Flags given are used as they are; the rest are detected and confirmed with the developer. Use when asked to install, set up or update the Openbravo kit in an instance, or "/ob-install".
+description: Install or update the Openbravo Agent Kit in the current Openbravo instance, taking the same flags as install.py (--custom-prefix, --catalina-home, --catalina-base, --java-home, --ant-home, --require NAME=VERSION, --agent, --server-mode, --browser/--no-browser, --profile, --yes, --allow-unguarded), and getting the project's JDK/ant/Tomcat/node versions in place first. Flags given are used as they are; the rest are detected and confirmed with the developer. Use when asked to install, set up or update the Openbravo kit in an instance, or "/ob-install".
 ---
 
 # Install the Openbravo Agent Kit into this instance
@@ -14,6 +14,10 @@ python3 "{{KIT}}/install.py" <instance> <flags>
 
 The text after the command name is the developer's input: flags in install.py's own syntax, and optionally an instance
 path. `--help` or `help`: run `python3 "{{KIT}}/install.py" --help`, show the options, stop.
+
+## 0. Python
+Run `python3 --version`. Not found, or older than 3.9: stop. Say the kit needs Python 3.9 or newer and give the line
+for the developer to run themselves (Ubuntu/Debian: `sudo apt install python3`); never run sudo yourself.
 
 ## 1. The instance
 The instance is the path given, else the current folder. It must hold `src-core/` and `build.xml` (or `modules/` for the
@@ -30,11 +34,30 @@ the rest, detect, then show one list of the proposed values and ask the develope
 |---|---|
 | `--agent` | the agent running this skill (Claude Code → `claude`, Codex → `codex`, Antigravity → `antigravity`); ask whether others should be set up too |
 | `--custom-prefix` | folder names in `modules/` that are real folders (not symlinks) and not `org.openbravo.*`: their common javapackage prefixes, e.g. `com.yourcompany`. Symlinked modules are detected by install anyway. None found: leave it out |
-| `--catalina-home` / `--catalina-base` | a running Tomcat (`ps -eo args` lines with `-Dcatalina.home=` / `-Dcatalina.base=`), else `$CATALINA_HOME` / `$CATALINA_BASE`. Several or none: list what you found and say it can be left out (`/ob-start` asks later) |
-| `--java-home` | the JDK the running Tomcat uses, else `$JAVA_HOME`; list the other JDKs under `/usr/lib/jvm` and `/opt`. Not sure which one the release needs: leave it out (the doctor lists the JDKs and diagnoses build-log JDK errors) |
+| `--catalina-home` / `--catalina-base` | a Tomcat matching `--require tomcat=` (step 2a or 2b), else a running Tomcat (`ps -eo args` lines with `-Dcatalina.home=` / `-Dcatalina.base=`), else `$CATALINA_HOME` / `$CATALINA_BASE`. Several or none: list what you found and say it can be left out (`/ob-start` asks later) |
+| `--require NAME=VERSION` | the project's versions: ask the developer for each of java, ant, tomcat, postgresql (and node when the browser is on). The kit has no release table: never pick a version yourself. Help them answer with step 2a. "Don't know" for one: leave it out. With `--profile`: read its `requirements` (else its `platform` java/tomcat) and use those as given; ask only for the ones it lacks |
+| `--java-home` | a JDK matching `--require java=`: from step 2a, or the one step 2b downloads. No version asked for: the JDK the running Tomcat uses, else `$JAVA_HOME`, else leave it out |
+| `--ant-home` | only when step 2b downloaded ant (its folder) |
 | `--server-mode` | ask: `standalone` (the agent builds, starts and restarts Tomcat; default) or `eclipse` (Eclipse's server runs it) |
 | `--browser` / `--no-browser` | ask: should the agent get its own browser to open the backoffice and POS (needs node 20+)? Default no |
 | `--profile` | an `ob-profile.json` in the instance folder or one the developer named; otherwise leave it out |
+
+### 2a. What is installed
+`python3 "{{KIT}}/template/kit/bin/ob_runtimes.py" check --openbravo <instance> [--require NAME=VERSION ...]` lists, per
+prerequisite, every version found on this machine (and in `~/tools/ob-runtimes`), the minimums the instance's
+build.xml enforces, and a `fix` line for each version asked for that is missing or different. Show it before asking
+for versions, and again with the developer's answers as `--require`.
+
+### 2b. Missing or wrong versions
+For each `fix` line:
+- JDK, ant, Tomcat, node: `python3 "{{KIT}}/template/kit/bin/ob_runtimes.py" install <name> <version>` is a dry run
+  (exact release, URL, size, folder under `~/tools/ob-runtimes`). Show all of them together, ask once, then rerun each
+  with `--apply` (downloads, verifies the published checksum, unpacks). Use the printed folder for `--java-home`,
+  `--catalina-home` or `--ant-home`.
+- Already installed elsewhere (`... is installed at <dir> but not used`): use that folder for the flag instead.
+- PostgreSQL: show the printed `sudo apt-get ...` lines for the developer to run themselves (`! <command>` in Claude).
+  Do not wait for it: install can go ahead, and `/ob-start` checks the database later.
+- The developer declines a download: leave that flag out; `/ob-start` reports it again.
 
 Read-only commands only while detecting (`ls`, `ps`, `cat`, `readlink`, `echo $VAR`). Never pass `--yes` or
 `--allow-unguarded` unless the developer wrote them: they remove agents without asking and turn guards off.

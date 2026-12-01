@@ -390,6 +390,23 @@ class InstallTest(unittest.TestCase):
         r = subprocess.run(["sh", "-c", cmd], input=json.dumps(payload), env=env, capture_output=True, text=True)
         return r.returncode, r.stdout, r.stderr
 
+    def test_require_records_versions_and_checks_them(self):
+        self.assertIn("use NAME=VERSION", self.install("--agent", "claude", "--require", "java", rc=1))
+        self.assertFalse((self.ob / ".openbravo-kit").exists())  # refused before anything is written
+        out = self.install("--agent", "claude", "--require", "jdk=11", "--require", "tomcat=9.0")
+        self.assertEqual(self.cfg()["requirements"], {"java": "11", "tomcat": "9.0"})
+        self.assertIn("Prerequisites", out)
+        self.install("--agent", "claude", "--require", "postgresql=14")  # a rerun adds, keeps the others
+        self.assertEqual(self.cfg()["requirements"], {"java": "11", "tomcat": "9.0", "postgresql": "14"})
+
+    def test_profile_versions_become_requirements(self):
+        prof = self.t / "ob-profile.json"
+        prof.write_text(json.dumps({"kit_profile": 1, "platform": {"java": "11.0.25", "tomcat": "9.0.124"},
+                                    "requirements": {"ant": "1.10", "postgresql": "10; rm -rf /"}}))
+        self.install("--agent", "claude", "--profile", str(prof), "--require", "java=17")
+        self.assertEqual(self.cfg()["requirements"], {"java": "17", "tomcat": "9.0", "ant": "1.10"})  # --require wins;
+        # a value that is not a version is dropped
+
     def test_install_with_a_setup_profile(self):
         prof = self.t / "ob-profile.json"
         prof.write_text("not json")

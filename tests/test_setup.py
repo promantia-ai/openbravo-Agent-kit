@@ -530,6 +530,27 @@ class SetupTest(unittest.TestCase):
         self.assertNotIn("Project context:", again)
         self.assertEqual(arch, (tgt / "docs/ob/architecture.md").read_text())
 
+    def test_profile_carries_versions_and_apply_keeps_mine(self):
+        self.cfg["requirements"] = {"java": "11", "postgresql": "10"}
+        p = json.loads(self.export_profile().read_text())
+        self.assertEqual((p["requirements"]["java"], p["requirements"]["postgresql"]), ("11", "10"))  # stated wins
+        p["requirements"].update({"ant": "1.10", "evil": "1", "node": "20\nrm -rf /"})  # from another machine: checked
+        prof = self.t / "p2.json"
+        prof.write_text(json.dumps(p))
+        tgt, clones, cfg = self.target()
+        cfg["requirements"] = {"java": "17"}
+        ob_deploy.save_cfg(cfg)
+        args = Namespace(file=str(prof), repos_dir=[str(clones)], dump=None, apply=False)
+        _, out = quiet(ob_setup.cmd_profile_apply, ob_deploy.load_cfg(), args)
+        self.assertIn("Prerequisites (the profile's versions", out)
+        self.assertEqual(ob_deploy.load_cfg()["requirements"], {"java": "17"})  # dry run records nothing
+        args.apply = True
+        quiet(ob_setup.cmd_profile_apply, ob_deploy.load_cfg(), args)
+        r = ob_deploy.load_cfg()["requirements"]
+        self.assertEqual((r["java"], r["ant"], r["postgresql"]), ("17", "1.10", "10"))
+        self.assertNotIn("evil", r)
+        self.assertNotIn("node", r)
+
     def test_profile_export_prints_the_handover_and_is_not_pending_at_its_source(self):
         quiet(ob_setup.cmd_profile_export, self.cfg, Namespace(out=None))  # default: .openbravo-kit/ob-profile.json
         self.assertTrue((self.out / "ob-profile.json").is_file())

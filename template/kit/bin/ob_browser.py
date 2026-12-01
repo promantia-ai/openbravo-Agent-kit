@@ -97,8 +97,8 @@ def find_npx():
     for d in os.environ.get("PATH", "").split(os.pathsep):
         if d and (Path(d) / "npx").is_file():
             cands.append(((0,), Path(d) / "npx"))
-    for npx in Path.home().glob(".nvm/versions/node/v*/bin/npx"):
-        v = tuple(int(x) for x in re.findall(r"\d+", npx.parts[-3]))
+    for npx in [*Path.home().glob(".nvm/versions/node/v*/bin/npx"), *Path.home().glob("tools/ob-runtimes/node-v*/bin/npx")]:
+        v = tuple(int(x) for x in re.findall(r"\d+", npx.parts[-3])[:3])
         cands.append((v, npx))
     ok = [(v, p) for v, p in cands if _node_major(p.with_name("node")) >= NODE_MIN]
     return str(max(ok)[1]) if ok else None

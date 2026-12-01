@@ -1,6 +1,6 @@
 ---
 name: ob-setup
-description: Check or set up a local Openbravo instance - doctor for JDK/ant/Tomcat/DB/Openbravo.properties problems, link modules from git repos into modules/, save or restore the module link list, fix properties, print the DB restore and first-build steps, and share this setup with a colleague as a setup profile. Use when setting up a new instance, when a build or Tomcat start fails for environment reasons, or when asked to link modules, "what's wrong with my setup" or "share my setup".
+description: Check or set up a local Openbravo instance - doctor for JDK/ant/Tomcat/DB/Openbravo.properties problems, the project's prerequisite versions (download JDK/ant/Tomcat/node, PostgreSQL install lines), link modules from git repos into modules/, save or restore the module link list, fix properties, print the DB restore and first-build steps, and share this setup with a colleague as a setup profile. Use when setting up a new instance, when a build or Tomcat start fails for environment reasons, or when asked to link modules, "install the prerequisites", "what's wrong with my setup" or "share my setup".
 ---
 
 # Check and set up the instance
@@ -9,8 +9,10 @@ Every command runs from the instance root as `python3 .openbravo-kit/bin/ob_setu
 show what a step will do, run it only after the user agrees, then re-check.
 
 1. **Doctor**: `ob_setup.py check`. Go through "Problems" in the order printed and offer the fix for each:
+   - Prerequisite versions (`java 11: ... ->`, `tomcat 9.0: ... ->` lines) and "project versions: none recorded": see
+     **Prerequisites** below.
    - Wrong or missing JDK: show the "JDKs found" list and the build-log diagnosis; ask which JDK to use, then
-     `python3 .openbravo-kit/bin/ob_scan.py --java-home <dir>`. If no JDK fits, tell the user what to install; don't install it yourself.
+     `python3 .openbravo-kit/bin/ob_scan.py --java-home <dir>`. If no JDK fits, see **Prerequisites** below.
    - Tomcat: `ob_scan.py --catalina-home <dir>` (and `--catalina-base` if separate). Changing the Tomcat home or base, or adding a new folder, needs the developer
      at a real terminal: if the scanner refuses, show the printed line and let the developer run it in their own terminal.
    - Shell `JAVA_HOME` / `CATALINA_*` pointing elsewhere: harmless when builds go through `ob_deploy.py ant`; mention it once.
@@ -19,6 +21,17 @@ show what a step will do, run it only after the user agrees, then re-check.
      (far behind its default, or another ticket's branch) usually lacks the class or table. Tell the user which repo and
      branch; switching branches is their call (local changes there must be committed or stashed first), and a new table
      then needs `ob_deploy.py ant smartbuild -Dlocal=no`. Never switch branches yourself.
+   - **Prerequisites** (JDK, ant, Tomcat, PostgreSQL, node; also when asked to "install the prerequisites"). The kit
+     has no table of which versions a release needs: the developer says. No versions recorded yet: ask for each one
+     (java, ant, tomcat, postgresql, and node when the browser is on), showing the build.xml minimums and what is
+     installed from `python3 .openbravo-kit/bin/ob_runtimes.py check`; never pick versions yourself. Record them with
+     `/ob-install --require java=<v> --require tomcat=<v> ...` (the same flags to install.py).
+     For each `fix` line: JDK, ant, Tomcat or node missing or the wrong version: run
+     `python3 .openbravo-kit/bin/ob_runtimes.py install <name> <version>` (dry run: release, URL, size, folder in
+     `~/tools/ob-runtimes`), show it, and add `--apply` only after the developer agrees. Then do what it prints
+     (`ob_scan.py --java-home` / `--catalina-home`; a refused scanner line is for the developer's terminal). PostgreSQL,
+     git and Python need sudo: show the printed lines for the developer to run in their own terminal;
+     never run sudo yourself.
 2. **Link modules** (only when asked, or when modules are missing):
    - If the doctor lists a team link script, show it to the user and ask whether to run it instead; don't parse or edit it.
    - Otherwise: `ob_setup.py link <repo or folder of repos> ...` (dry run). Read the decisions out:

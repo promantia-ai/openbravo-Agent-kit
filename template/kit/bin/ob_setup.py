@@ -285,6 +285,7 @@ def cmd_check(cfg, a):
 
     agent_checks(cfg, ok, probs)
     browser_checks(cfg, ok, probs)
+    prerequisite_checks(cfg, ok, probs)
 
     print("OK")
     for x in ok:
@@ -321,7 +322,10 @@ def agent_checks(cfg, ok, probs):
         probs.append(f"{kit.name}/run/hook-errors.log has {len(lines)} new line(s) since the last session start; the last "
                      "ones:\n      " + "\n      ".join(lines[-3:]))
     ob = cfg.get("openbravo_root") or str(ws)
-    if run(["git", "-C", ob, "rev-parse", "--git-dir"])[0] != 0:
+    if not shutil.which("git"):
+        probs.append("git is not installed, so core-change detection is off and repo branches cannot be read: "
+                     "sudo apt-get install -y git (run it yourself)")
+    elif run(["git", "-C", ob, "rev-parse", "--git-dir"])[0] != 0:
         probs.append(f"{ob} is not a git repository, so core-change detection is off: the kit cannot report core files "
                      "changed outside its guards (Codex relies on it). Put the Openbravo root under git to turn it on.")
     changes = ob_hook.core_changes(ws)  # since the last session start
@@ -332,6 +336,27 @@ def agent_checks(cfg, ok, probs):
         probs.append(ob_hook.guard_note(drops))
 
 
+def prerequisite_checks(cfg, ok, probs):
+    """Python, OS, PostgreSQL client tools, and every version the developer recorded (install.py --require)."""
+    import ob_runtimes  # lazy: it imports this module
+    ok.append(f"python3 {sys.version.split()[0]} ({sys.executable})")
+    if not sys.platform.startswith("linux"):
+        probs.append(f"This is {sys.platform}: the kit is made for Linux (Tomcat process detection, paths)")
+    miss = [t for t in ("psql", "pg_restore", "createdb") if not shutil.which(t)]
+    if miss:
+        pg = (cfg.get("requirements") or {}).get("postgresql")
+        pkg = f"postgresql-client-{ob_runtimes.parts('postgresql', pg)[0]}" if pg else "postgresql-client"
+        probs.append(f"PostgreSQL client tools not found: {', '.join(miss)} (DB checks and restores need them): "
+                     f"sudo apt-get install -y {pkg} (run it yourself; `ob_runtimes.py postgresql <version>` adds "
+                     "PostgreSQL's own apt repo when your OS lacks that version)")
+    rok, rprobs = ob_runtimes.report(cfg, cfg.get("requirements") or {})
+    ok.extend(rok)
+    probs.extend(rprobs)
+    if not cfg.get("requirements"):
+        ok.append("project versions: none recorded; `/ob-install --require java=<v> --require tomcat=<v> ...` records "
+                  "them and the doctor then checks them")
+
+
 def browser_checks(cfg, ok, probs):
     """The agent's browser: node, Chromium builds, POS decision, agent entries, profile locks. Never reads profile contents."""
     b = cfg.get("browser") or {}
@@ -340,6 +365,9 @@ def browser_checks(cfg, ok, probs):
         return
     kit = Path(ob_deploy.HERE).resolve()
     ws = kit.parent
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        probs.append("browser: no display (DISPLAY / WAYLAND_DISPLAY unset in this shell), so the browser window cannot "
+                     "open; skills fall back to asking you to click")
     install = "python3 .openbravo-kit/bin/ob_setup.py browser install"
     npx = b.get("npx") or ob_browser.find_npx()
     node = str(Path(npx).with_name("node")) if npx else ""
@@ -669,10 +697,14 @@ def cmd_profile_export(cfg, a):
                       "path": os.path.relpath(e["real"], e["repo"])})
     props = ob_instance.read_properties(Path(ob, "config/Openbravo.properties"))
     roles, arch = ob_deploy.HERE / "module-roles.md", ob_deploy.HERE.parent / "docs/ob/architecture.md"
+    import ob_runtimes  # lazy: it imports this module
+    # what this machine runs on, then what the developer stated (stated wins): the colleague's /ob-install uses them
+    requirements = {**ob_runtimes.in_use(cfg), **(cfg.get("requirements") or {})}
     profile = {
         "kit_profile": PROFILE_VERSION,
         "platform": {"openbravo": core_version(ob), "java": java_version(t.get("java_home")),
                      "tomcat": tomcat_version(t.get("catalina_home"))},
+        "requirements": requirements,
         "server_mode": cfg.get("server_mode"),
         "custom_prefixes": cfg.get("custom_prefixes") or [],
         "repos": list(repos.values()),
@@ -703,6 +735,8 @@ def cmd_profile_export(cfg, a):
         "   python3 ~/tools/openbravo-Agent-kit/install.py --global",
         "3. Have the Openbravo instance folder of the same release. Open the agent in it and type",
         f"   /ob-install --profile <path to>/{out.name}   (Codex: $ob-install)",
+        *(["   It uses my versions (" + ", ".join(f"{k} {v}" for k, v in requirements.items())
+           + ") and offers to download the ones you lack."] if requirements else []),
         "4. Start a new agent session in the instance and type /ob-start (Codex: $ob-start). It applies the profile,",
         "   then walks you through the clones, DB restore, first build and login."]))
     return 0
@@ -762,6 +796,22 @@ def cmd_profile_apply(cfg, a):
         want = (prof.get("platform") or {}).get(k)
         differs = want and v and (want != v if k == "openbravo" else major(want) != major(v))
         print(f"  {k:10} {want or '?'} / {v or '?'}" + ("   <- differs" if differs else ""))
+    import ob_runtimes  # lazy: it imports this module
+    mine = cfg.get("requirements") or {}
+    theirs = ob_runtimes.from_profile(prof)
+    new = {k: v for k, v in theirs.items() if k not in mine}  # versions this developer stated are kept
+    if theirs:
+        print("Prerequisites (the profile's versions; ones you already set are kept):")
+        rok, rprobs = ob_runtimes.report(cfg, {**theirs, **mine})
+        for x in rok:
+            print("  ok   " + x)
+        for x in rprobs:
+            print("  fix  " + x)
+        if new and a.apply:
+            c = ob_deploy.load_cfg()  # fresh, like mark_profile_applied
+            c["requirements"] = {**(c.get("requirements") or {}), **new}
+            ob_deploy.save_cfg(c)
+            print("  recorded: " + ", ".join(f"{k} {v}" for k, v in new.items()))
 
     print("Repos:")
     by_key, by_folder = find_repos([*a.repos_dir, *(cfg.get("repos") or {})])

@@ -52,8 +52,10 @@ The folder name does not matter, as long as you use the same path in the `instal
 
 ### 2. Prerequisites
 - Linux (Tomcat process detection), Python 3.9+ (standard library only), and one or more of Claude Code, Codex, Antigravity.
-- The project's usual Openbravo stack: ant, the JDK its release needs, Tomcat, PostgreSQL. They do not have to work yet;
-  `/ob-start` checks them and helps fix them.
+- The project's usual Openbravo stack: ant, the JDK its release needs, Tomcat, PostgreSQL. They do not have to be
+  installed yet: you tell `/ob-install` which versions the project uses, and the kit downloads JDK, ant, Tomcat and node
+  into `~/tools/ob-runtimes` (after asking) and prints the PostgreSQL install lines for you. See
+  [Prerequisite versions](#prerequisite-versions).
 - Optional, for the agent's browser: node 20 or newer (`npx`). Without it install skips the browser and the doctor says what to install.
   The headed browser needs a display (X11 or Wayland).
 - The instance: the folder with `src-core/` and `build.xml`, with the project's repos cloned and their modules linked
@@ -72,12 +74,15 @@ The command remembers where the kit folder is: rerun `--global` if you move it.
 in the same syntax:
 ```
 /ob-install
+/ob-install --require java=11 --require ant=1.10 --require tomcat=9.0 --require postgresql=10
 /ob-install --custom-prefix com.yourcompany --catalina-home /opt/tomcat --java-home /usr/lib/jvm/java-8 --agent claude
 /ob-install --agent claude --agent codex --server-mode standalone --no-browser
 /ob-install --profile ~/Downloads/ob-profile.json
 /ob-install --help
 ```
-Options you give are used as they are. For the rest, the agent looks at the instance (custom module folders, a running
+It first checks Python (3.9+), then asks which versions of Java, ant, Tomcat and PostgreSQL the project uses (the kit
+has no release table: you say), shows what is installed and what the instance's `build.xml` requires at minimum, and
+offers to download what is missing. Options you give are used as they are. For the rest, the agent looks at the instance (custom module folders, a running
 Tomcat, `$CATALINA_HOME`, `$JAVA_HOME`, installed JDKs), shows the values it proposes, and asks which agents, who runs
 Tomcat and whether to set up the browser. It shows the full command and runs it only when you agree. With every option
 given, it asks nothing but that confirmation. In an instance that already has the kit, `/ob-install` updates it and keeps
@@ -107,6 +112,8 @@ large instance.
 | `--allow-unguarded` | install an agent even when its safety hooks cannot be written. See [Supported agents](#supported-agents). |
 | `--catalina-home` / `--catalina-base` | the Tomcat this instance runs on. Optional: `/ob-start` asks if missing. |
 | `--java-home` | the JDK for ant and Tomcat. Optional: the doctor lists the JDKs it finds and diagnoses build-log JDK errors. |
+| `--require NAME=VERSION` | a version the project needs (repeatable): `java=11`, `ant=1.10`, `tomcat=9.0`, `postgresql=10`, `node=20`. A partial version names a release line. Recorded in `config.json`; the doctor checks it. A setup profile's JDK and Tomcat lines are used when none is given. |
+| `--ant-home` | the ant to build with, when not the one on `PATH` (e.g. one the kit downloaded). |
 | `--profile` | a setup profile from a colleague's instance (see [8](#8-same-setup-on-a-colleagues-machine-setup-profile)): its custom prefixes and server mode are used unless given, and `/ob-start` applies the rest. |
 | `--browser` / `--no-browser` | set up (or not) a browser the agent drives itself, see [The agent's browser](#the-agents-browser). Without either, a terminal asks; no terminal means off. |
 | `--server-mode` | who runs Tomcat: `standalone` (the agent builds, starts and restarts it; no Eclipse needed) or `eclipse` (Eclipse's server runs it; the agent never starts/stops it). Asked during install when omitted; change later with `ob_deploy.py mode`. |
@@ -160,10 +167,28 @@ The skills call these scripts; you can run them yourself from the instance folde
 | Link modules from repos (dry run; add `--apply`) | `python3 .openbravo-kit/bin/ob_setup.py link <repo folders>` |
 | DB setup and restore steps | `python3 .openbravo-kit/bin/ob_setup.py commands --dump <file>` |
 | Rescan modules and indexes | `python3 .openbravo-kit/bin/ob_scan.py` |
+| Prerequisite versions: wanted, found, fix | `python3 .openbravo-kit/bin/ob_runtimes.py check` |
+| Download JDK / ant / Tomcat / node (dry run; add `--apply`) | `python3 .openbravo-kit/bin/ob_runtimes.py install java 11` |
+| PostgreSQL install lines (you run them) | `python3 .openbravo-kit/bin/ob_runtimes.py postgresql 14` |
 | Eclipse check and click steps | `python3 .openbravo-kit/bin/ob_eclipse.py check`, `... steps` |
 | Re-download the agent's browser | `python3 .openbravo-kit/bin/ob_setup.py browser install` |
 
 Each script prints its options with `--help`.
+
+### Prerequisite versions
+The kit does not guess which versions an Openbravo release needs: the developer says, once per instance
+(`/ob-install` asks; or `--require java=11 --require tomcat=9.0 ...`). Then:
+- **Check**: the doctor (`/ob-setup`, `/ob-start`) compares each version asked for with what is installed and in use,
+  and with the minimums the instance's `build.xml` enforces (e.g. 19Q3: Java 8+, ant 1.9.2+). Python 3.9+, git and the
+  PostgreSQL client tools (`psql`, `pg_restore`, `createdb`) are checked too.
+- **Install, no sudo**: JDK (Eclipse Temurin), ant and Tomcat (Apache archive) and node (nodejs.org) are downloaded into
+  `~/tools/ob-runtimes/`, shared by every instance on the machine, after one confirmation. Each archive is checked
+  against its published checksum before it is unpacked, and the system's own Java is never touched. The instance is
+  then pointed at it (`--java-home`, `--catalina-home`; a downloaded ant is used for builds automatically).
+- **Install, sudo**: PostgreSQL, Python and git. The kit prints the exact lines (for PostgreSQL including its own apt
+  repository, for versions your OS does not ship) and you run them.
+
+A version already installed elsewhere on the machine (e.g. another JDK in `/usr/lib/jvm`) is offered before any download.
 
 ### 6. Updating the kit
 ```bash
@@ -207,16 +232,21 @@ To get the same Openbravo setup as mine (Openbravo <version>):
 Send the profile, that message and the DB dump (the dump is never inside the profile).
 
 **The colleague:** follows the message. Getting the kit onto the machine is the only command they type by hand. `--profile` copies the
-profile into `.openbravo-kit/` and takes your custom prefixes and server mode, so no other flags are needed. From then on:
+profile into `.openbravo-kit/` and takes your custom prefixes, server mode and versions, so no other flags are needed:
+`/ob-install` shows which of your JDK / ant / Tomcat / PostgreSQL / node versions they already have, offers to download
+the missing JDK, ant, Tomcat or node into `~/tools/ob-runtimes`, and prints the PostgreSQL lines for them to run. A
+version they state themselves (`--require`) wins over yours. From then on:
 - every agent session starts with a reminder that a setup profile is waiting, until it is applied;
 - `/ob-start` finds the profile by itself (or `/ob-start <file>` for one kept elsewhere), asks where their clones are,
-  shows a dry run (version differences, repos found and missing, links, properties, notes), and applies it after they agree;
+  shows a dry run (version differences and prerequisite fixes, repos found and missing, links, properties, notes), and applies it after they agree;
 - what only they can do is shown for them to run: `git clone` for a missing repo, `git checkout` for a repo on another
   branch, the rescan that makes a repo custom; `/ob-start` applies again after the clones;
 - then it carries on as usual: doctor, DB restore, first build, login, and a project context interview where only the
   headings the profile left empty are asked.
 
-**What the profile holds:** Openbravo / JDK / Tomcat versions, server mode, custom prefixes, each repo by its `origin` URL
+**What the profile holds:** Openbravo / JDK / Tomcat versions, the project's prerequisite versions (`requirements`: the
+ones you stated with `--require`, else the release lines your instance runs on: JDK, ant, Tomcat, PostgreSQL, node),
+server mode, custom prefixes, each repo by its `origin` URL
 with branch, commit and confirmed role, which module comes from which folder of which repo, the setup keys of
 `Openbravo.properties` (`context.name`, `deploy.mode`, `bbdd.rdbms`, `bbdd.driver`, `bbdd.sid`, `bbdd.user`,
 `bbdd.sessionConfig`), `module-roles.md` and the "Project context" notes. **No passwords, hosts or local paths.**
@@ -224,7 +254,8 @@ with branch, commit and confirmed role, which module comes from which folder of 
   password stays theirs.
 - Not carried: modules that are untracked real folders in `modules/` (export counts them, apply names the missing ones to copy by hand), machine fixes such as log paths,
   debug ports or Eclipse files, and the database itself.
-- A profile from someone else is checked: unknown property keys and values with line breaks are ignored. Notes are copied
+- A profile from someone else is checked: unknown property keys and values with line breaks are ignored, and so are
+  requirements that are not a known prerequisite with a plain version number. Notes are copied
   as written, so keep secrets out of them.
 
 Underneath, the skills run `ob_setup.py profile export` and `ob_setup.py profile apply [FILE] --repos-dir DIR [--dump FILE]
@@ -605,7 +636,10 @@ Passwords that end up in the page snapshot files are replaced by `[redacted]` af
 
 ## Limits and what it does not do (yet)
 
-- **Installs nothing**: missing JDK, ant, Tomcat or PostgreSQL are diagnosed with what to install, not installed.
+- **Versions come from you**: the kit has no table of which JDK / Tomcat / PostgreSQL each Openbravo release needs
+  (Openbravo's requirements page needs a partner login). It enforces only the minimums the instance's `build.xml` states.
+- **Installs without sudo only**: JDK, ant, Tomcat and node are downloaded (after asking); PostgreSQL, Python and git
+  need your package manager, so the kit prints the lines and you run them.
 - **Database from scratch**: config files (non-interactive `ant setup` where the release has it, else copied from
   `config/*.template`), the PostgreSQL role (a `sudo` line you run), `~/.pgpass` and the restore from a dump are guided
   (`ob_setup.py commands --dump <file>`). Creating an empty DB with `ant install.source` is not guided yet.
@@ -680,7 +714,7 @@ Helper agents: `ob-tracer` (read-only: where does this moment happen, which hook
 | `.openbravo-kit/java-index.md`, `ui-index.md`, `ui-kinds.md`, `extension-points.md` | generated knowledge indexes (grep them; `ui-kinds.md` is the full kind lookup table) |
 | `.openbravo-kit/module-roles.md` | business role per module (yours; never overwritten) |
 | `.openbravo-kit/config.json`, `guard.json` | instance facts (repos, Tomcat, JDK, In Development modules) and read-only paths |
-| `.openbravo-kit/bin/` | `ob_scan`, `ob_deploy`, `ob_setup`, `ob_eclipse`; `ob_hook.py` is the one hook entry point of every agent: it blocks core edits, stops destructive commands, syncs web files and gives the session-start reminder of open `/ob-start` steps |
+| `.openbravo-kit/bin/` | `ob_scan`, `ob_deploy`, `ob_setup`, `ob_runtimes`, `ob_eclipse`; `ob_hook.py` is the one hook entry point of every agent: it blocks core edits, stops destructive commands, syncs web files and gives the session-start reminder of open `/ob-start` steps |
 | `.mcp.json`, `.openbravo-kit/browser/` | only with `--browser`: the `ob-browser` / `ob-pos-browser` servers (git-excluded) and their profiles and page snapshots |
 | `docs/ob/architecture.md`, `docs/ob/changes/<ticket>-<slug>/` | local notes: architecture (the scanner rewrites only the generated block), `diagnosis.md`, `plan.md`, `implementation.md` per change |
 
