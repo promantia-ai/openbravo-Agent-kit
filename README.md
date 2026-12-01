@@ -1,6 +1,6 @@
 # Openbravo Agent Kit
 
-Claude Code, Codex and Antigravity setup for any Openbravo ERP / Retail project. It makes the agent a local development
+Coding-agent setup for any Openbravo ERP / Retail project (Claude Code, Codex, Antigravity). It makes the agent a local development
 companion that:
 1. **Is safe**: never edits core/vendor code (edit guard), and asks before anything destructive (file deletes, git history
    rewrites, DB drops, `update.database`, `export.database`, shell writes into core).
