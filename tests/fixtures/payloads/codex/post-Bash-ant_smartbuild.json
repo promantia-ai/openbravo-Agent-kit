@@ -1,0 +1,15 @@
+{
+  "cwd": "/OB",
+  "hook_event_name": "PostToolUse",
+  "model": "gpt-6-astra",
+  "permission_mode": "default",
+  "session_id": "<session_id>",
+  "tool_input": {
+    "command": "ant smartbuild -Dlocal=no -projecthelp"
+  },
+  "tool_name": "Bash",
+  "tool_response": "Buildfile: /OB/build.xml\n\nMain targets:\n\n activate.instance   Activates the instance with the provided public key\n host.name           Prints this machine's name. This name can be used to overwrite common Openbravo.properties by machine.name.Openbravo properties file\n run.api.test.model  Checks current xml db model and dictionary API for not-allowed changes. Requires stableDBdir parameter\nDefault target: compile.complete\n",
+  "tool_use_id": "<tool_use_id>",
+  "transcript_path": "<transcript_path>",
+  "turn_id": "<turn_id>"
+}

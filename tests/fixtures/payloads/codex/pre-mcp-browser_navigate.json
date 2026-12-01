@@ -1,0 +1,14 @@
+{
+  "session_id": "01a216b5-974a-7ba0-9663-1cc7becde49b",
+  "turn_id": "01a216b5-9cdd-7730-a6e4-d4969941b5fe",
+  "transcript_path": "/WS/.transcript/rollout-2026-11-26T12-45-29-01a216b5-974a-7ba0-9663-1cc7becde49b.jsonl",
+  "cwd": "/WS",
+  "hook_event_name": "PreToolUse",
+  "model": "gpt-6-astra",
+  "permission_mode": "bypassPermissions",
+  "tool_name": "mcp__ob_browser__browser_navigate",
+  "tool_input": {
+    "url": "http://localhost:8791/"
+  },
+  "tool_use_id": "exec-45f0ac39-0880-4acd-92c3-28cd9aa58e22"
+}

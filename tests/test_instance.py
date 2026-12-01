@@ -6,12 +6,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = ROOT / "template/.claude/openbravo/bin"
+BIN = ROOT / "template/kit/bin"
 sys.path.insert(0, str(BIN))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ob_index  # noqa: E402
@@ -37,6 +37,16 @@ CUSTOM_JS = ("(function () {\nenyo.kind({name: 'ACME.UI.Popup', kind: 'OB.UI.Mod
              "OB.OBPOSPointOfSale.UI.LeftToolbarImpl.prototype.menuEntries.push({kind: 'ACME.UI.Menu'});\n"
              "OB.UI.WindowView.registerPopup('OB.OBPOSPointOfSale.UI.PointOfSale', {kind: 'ACME.UI.Popup', name: 'acme'});\n"
              "OB.UTIL.HookManager.registerHook('OBPOS_PreOrderSave', function (a, c) { OB.UTIL.HookManager.callbackExecutor(a, c); });\n}());")
+
+
+class Stdin(io.StringIO):
+    """sys.stdin stand-in: a developer's terminal (tty=True) or an agent's shell."""
+    def __init__(self, tty):
+        super().__init__()
+        self.tty = tty
+
+    def isatty(self):
+        return self.tty
 
 
 def git_init(d):
@@ -84,11 +94,24 @@ class InstanceTest(unittest.TestCase):
         self.ob, self.repo_a, self.repo_b = ob, repo_a, repo_b
         self.out = t / "out"
 
-    def scan(self, *extra):
-        with redirect_stdout(io.StringIO()) as buf:
-            ob_scan.main(["--openbravo", str(self.ob), "--custom-prefix", "com.acme", "--out", str(self.out),
-                          "--no-runtime", *extra])
+    def scan(self, *extra, tty=False, base=("--openbravo", "{ob}", "--custom-prefix", "com.acme", "--no-runtime")):
+        """tty: run from the developer's terminal (else as an agent's shell would)."""
+        with redirect_stdout(io.StringIO()) as buf, mock.patch("sys.stdin", Stdin(tty)):
+            ob_scan.main([b.format(ob=self.ob) for b in base] + ["--out", str(self.out), *extra])
         return buf.getvalue()
+
+    def refused(self, *extra):
+        """Run as an agent would (no terminal); expect a refusal that changes nothing. Returns the message."""
+        files = lambda: {f.name: f.read_bytes() for f in self.out.glob("*") if f.is_file()}  # noqa: E731
+        before = files()
+        with redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as e:
+            self.scan(*extra)
+        self.assertNotIn(e.exception.code, (0, None))
+        self.assertEqual(files(), before)
+        return str(e.exception.code) + err.getvalue()
+
+    def role(self, repo):
+        return json.loads((self.out / "config.json").read_text())["repos"][str(repo)]
 
     def guard_paths(self):
         return {g["path"] for g in json.loads((self.out / "guard.json").read_text())}
@@ -119,13 +142,128 @@ class InstanceTest(unittest.TestCase):
         self.assertIn(str((self.ob / "modules/org.other.vendor").resolve()), g)
         self.assertNotIn(str((self.ob / "modules/com.acme.local").resolve()), g)
         # a later explicit role wins and survives rescans
-        self.scan("--repo-role", f"{self.repo_b}=custom")
+        self.scan("--repo-role", f"{self.repo_b}=custom", tty=True)
         self.scan()
         self.assertNotIn(str(self.repo_b), self.guard_paths())
         mmap = (self.out / "module-map.md").read_text()
         self.assertIn("not in any git repo", mmap)
         self.assertIn("com.acme.local", mmap)
         self.assertIn("Broken links in modules/: broken.mod", mmap)
+
+    def test_role_demotion_needs_tty(self):
+        # vendor -> custom widens what the agent may edit: an agent's shell gets the command to show, nothing changes
+        self.scan("--confirm-suggested")
+        msg = self.refused("--repo-role", f"{self.repo_b}=custom")
+        self.assertIn(f"--repo-role {self.repo_b}=custom", msg)
+        self.assertIn("ob_scan.py", msg)
+        self.assertEqual(self.role(self.repo_b)["role"], "vendor")
+        self.scan("--repo-role", f"{self.repo_b}=custom", tty=True)
+        self.assertEqual(self.role(self.repo_b)["role"], "custom")
+        self.scan("--repo-role", f"{self.repo_b}=vendor")  # back to read-only: no terminal needed
+        self.assertEqual(self.role(self.repo_b)["role"], "vendor")
+
+    def test_confirm_custom_against_vendor_suggestion_needs_tty(self):
+        self.scan()
+        self.refused("--repo-role", f"{self.repo_b}=custom")
+        self.assertFalse(self.role(self.repo_b)["confirmed"])
+        self.refused("--repo-role", f"{self.t}=custom")  # a folder no module links into
+        self.refused("--repo-role", f"{self.ob}=custom")  # the instance (core) itself
+
+    def test_confirm_custom_as_suggested_ok(self):
+        self.scan()
+        self.scan("--repo-role", f"{self.repo_a}=custom")
+        self.assertEqual(self.role(self.repo_a), dict(self.role(self.repo_a), role="custom", confirmed=True))
+        self.scan("--confirm-suggested")  # accepts the suggestions, vendor stays vendor
+        self.assertEqual(self.role(self.repo_b)["role"], "vendor")
+
+    def test_changing_the_instance_root_needs_tty(self):
+        self.scan()  # first scan, from an agent's shell: no guard.json yet, nothing to open up
+        other = self.t / "other"
+        (other / "src-core").mkdir(parents=True)
+        (other / "build.xml").write_text("<project/>")
+        msg = self.refused("--openbravo", str(other))  # the old core paths would lose their guard
+        self.assertIn(f"--openbravo {other}", msg)
+        self.refused("--custom", str(self.repo_a))  # unconfirmed modules would become custom
+        self.assertEqual(json.loads((self.out / "config.json").read_text())["openbravo_root"], str(self.ob))
+        self.scan("--openbravo", str(other), tty=True)
+        self.assertEqual(json.loads((self.out / "config.json").read_text())["openbravo_root"], str(other))
+
+    def test_new_folders_need_tty(self):
+        # never guarded, so nothing is dropped: the folder itself is what opens up (custom modules, Claude's folders)
+        self.out = self.ob / ".openbravo-kit"
+        self.scan("--confirm-suggested")
+        anywhere, other = self.t / "anywhere", self.t / "other"
+        anywhere.mkdir()
+        (other / "src-core").mkdir(parents=True)
+        (other / "build.xml").write_text("<project/>")
+        self.assertIn(f"--custom {anywhere}", self.refused("--custom", str(anywhere)))
+        self.assertIn(f"--openbravo {other}", self.refused("--openbravo", str(other)))
+        self.assertIn(str(anywhere), self.refused("--repo-role", f"{anywhere}=vendor"))  # Claude would get the folder
+        cfg = json.loads((self.out / "config.json").read_text())
+        self.assertEqual((cfg["custom_roots"], cfg["openbravo_root"]), ([], str(self.ob)))
+        self.assertNotIn(str(anywhere), cfg["repos"])
+        self.scan("--custom", str(anywhere), tty=True)
+        self.assertIn(str(anywhere), json.loads((self.out / "config.json").read_text())["custom_roots"])
+
+    def test_custom_prefix_widening_needs_tty(self):
+        self.scan("--confirm-suggested")
+        vendor = str((self.ob / "modules/org.other.vendor").resolve())
+        msg = self.refused("--custom-prefix", "org")
+        self.assertIn(vendor, msg)
+        self.assertIn(vendor, self.guard_paths())
+
+    def runtime_scan(self, *extra, tty=False):
+        """A scan that detects Tomcat (no database, no other Tomcat from the shell)."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CATALINA_", "JAVA_HOME"))}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(ob_instance, "in_development_modules", return_value=([], None)):
+            return self.scan(*extra, tty=tty, base=("--openbravo", "{ob}", "--custom-prefix", "com.acme"))
+
+    def test_catalina_base_change_needs_tty(self):
+        self.out = self.ob / ".openbravo-kit"
+        tomcat, other = self.t / "tomcat", self.t / "elsewhere"
+        self.runtime_scan("--confirm-suggested")
+        files = lambda: {f.name: f.read_bytes() for f in self.out.glob("*") if f.is_file()}  # noqa: E731
+        before = files()
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as e:
+            self.runtime_scan("--catalina-home", str(tomcat))  # the base becomes a Codex writable root
+        self.assertIn(f"write to {tomcat}", str(e.exception.code))
+        self.assertEqual(files(), before)
+        self.runtime_scan("--catalina-home", str(tomcat), tty=True)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.runtime_scan("--catalina-base", str(other))
+        cfg = json.loads((self.out / "config.json").read_text())
+        self.assertEqual(cfg["tomcat"]["catalina_base"], str(tomcat))
+        self.runtime_scan()  # a plain rescan keeps the same roots
+
+    def test_rescan_that_only_adds_guarded_paths_is_allowed(self):
+        self.scan("--confirm-suggested")
+        before = self.guard_paths()
+        self.scan("--repo-role", f"{self.repo_a}=vendor")  # more read-only: no terminal needed
+        self.assertLess(before, self.guard_paths())
+        self.scan()
+        (self.ob / "modules/org.openbravo.retail.posterminal").unlink()  # unlinking a module opens nothing up
+        self.scan()
+
+    def test_role_change_refreshes_codex_roots(self):
+        import ob_agents
+        self.out = self.ob / ".openbravo-kit"
+        self.scan("--confirm-suggested")
+        cfg = json.loads((self.out / "config.json").read_text())
+        ok, _ = ob_agents.install_agent("codex", self.ob, cfg)
+        self.assertTrue(ok)
+        toml = self.ob / ".codex/config.toml"
+        self.assertIn(json.dumps(str(self.repo_a)), toml.read_text())
+        self.assertNotIn(json.dumps(str(self.repo_b)), toml.read_text())
+        self.scan("--repo-role", f"{self.repo_b}=custom", tty=True)
+        self.assertIn(json.dumps(str(self.repo_b)), toml.read_text())
+        toml.chmod(0o444)  # Codex's sandbox: .codex/ is read-only to the agent
+        self.addCleanup(toml.chmod, 0o644)
+        if os.access(toml, os.W_OK):
+            self.skipTest("running as root: read-only files are writable")
+        out = self.scan("--repo-role", f"{self.repo_b}=vendor")
+        self.assertIn("rerun install.py from your terminal to update Codex's writable folders", out)
+        self.assertEqual(self.role(self.repo_b)["role"], "vendor")
 
     def test_indexes(self):
         self.scan("--confirm-suggested")

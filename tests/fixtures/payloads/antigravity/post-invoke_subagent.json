@@ -1,0 +1,23 @@
+{
+  "artifactDirectoryPath": "<artifactDirectoryPath>",
+  "conversationId": "<conversationId>",
+  "cwd": "/OB",
+  "error": "",
+  "hookEventName": "PostToolUse",
+  "lastUserInput": "ping skill, then ask the ob-dummy agent to ping",
+  "modelName": "gemini-3.8-flash-high",
+  "stepIdx": 28,
+  "toolCall": {
+    "args": {
+      "Prompt": "ping",
+      "Role": "Spike helper",
+      "TypeName": "ob-dummy"
+    },
+    "id": "<id>",
+    "name": "invoke_subagent"
+  },
+  "transcriptPath": "<transcriptPath>",
+  "workspacePaths": [
+    "/OB"
+  ]
+}

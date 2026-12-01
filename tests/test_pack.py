@@ -10,7 +10,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = ROOT / "template/.claude/openbravo/bin"
+BIN = ROOT / "template/kit/bin"
 sys.path.insert(0, str(BIN))
 import ob_scan  # noqa: E402
 
@@ -84,10 +84,10 @@ class PackTest(unittest.TestCase):
         # the guard hook blocks core and allows custom
         def guard_rc(p):
             env = dict(os.environ, CLAUDE_PROJECT_DIR=str(self.tmp / "ws"))
-            (self.tmp / "ws/.claude/openbravo").mkdir(parents=True, exist_ok=True)
-            (self.tmp / "ws/.claude/openbravo/guard.json").write_text(json.dumps(guard))
-            r = subprocess.run([sys.executable, str(BIN / "guard_core.py")], input=json.dumps(
-                {"tool_input": {"file_path": str(p)}}), capture_output=True, text=True, env=env)
+            (self.tmp / "ws/.openbravo-kit").mkdir(parents=True, exist_ok=True)
+            (self.tmp / "ws/.openbravo-kit/guard.json").write_text(json.dumps(guard))
+            r = subprocess.run([sys.executable, str(BIN / "ob_hook.py"), "claude", "pre"], input=json.dumps(
+                {"tool_name": "Edit", "tool_input": {"file_path": str(p)}}), capture_output=True, text=True, env=env)
             return r.returncode
         self.assertEqual(guard_rc(self.ob / "src-core/X.java"), 2)
         self.assertEqual(guard_rc(self.ob / "modules/org.openbravo.retail.posterminal/web/a.js"), 2)
@@ -106,20 +106,71 @@ class PackTest(unittest.TestCase):
 
     def test_install_is_idempotent(self):
         for _ in range(2):
-            subprocess.run([sys.executable, str(ROOT / "install.py"), str(self.custom), "--openbravo", str(self.ob)],
-                           check=True, capture_output=True)
+            subprocess.run([sys.executable, str(ROOT / "install.py"), str(self.custom), "--openbravo", str(self.ob), "--no-browser"],
+                           check=True, capture_output=True, env=dict(os.environ, HOME=str(self.tmp / "home")))
         s = json.loads((self.custom / ".claude/settings.local.json").read_text())
         self.assertFalse((self.custom / ".claude/settings.json").exists())
-        self.assertEqual([e["matcher"] for e in s["hooks"]["PreToolUse"]], ["Edit|Write|MultiEdit|NotebookEdit", "Bash"])
+        self.assertEqual([e["matcher"] for e in s["hooks"]["PreToolUse"]], ["Edit|Write|MultiEdit|NotebookEdit|Bash"])
         self.assertNotIn("Bash(ant update.database:*)", s["permissions"]["allow"])
-        self.assertEqual([e["matcher"] for e in s["hooks"]["PostToolUse"]], ["Edit|Write|MultiEdit"])
-        self.assertEqual((self.custom / "CLAUDE.local.md").read_text().count("@.claude/openbravo/rules.md"), 1)
+        self.assertEqual([e["matcher"] for e in s["hooks"]["PostToolUse"]], ["Edit|Write|MultiEdit|Bash"])
+        self.assertEqual((self.custom / "CLAUDE.local.md").read_text().count("@.openbravo-kit/rules.md"), 1)
         self.assertFalse((self.custom / "CLAUDE.md").exists())
         self.assertIn(str(self.ob), s["permissions"]["additionalDirectories"])
         for f in ("skills/ob-customize/SKILL.md", "skills/ob-deploy/SKILL.md", "skills/ob-setup/SKILL.md",
-                  "skills/ob-eclipse/SKILL.md", "skills/ob-start/SKILL.md", "agents/ob-tracer.md", "agents/ob-reviewer.md"):
+                  "skills/ob-eclipse/SKILL.md", "skills/ob-start/SKILL.md", "skills/ob-debug/SKILL.md", "agents/ob-tracer.md", "agents/ob-reviewer.md"):
             self.assertTrue((self.custom / ".claude" / f).is_file(), f)
         self.assertIn("### Branches and tickets", (self.custom / "docs/ob/architecture.md").read_text())
+
+
+class TextNeutral(unittest.TestCase):
+    """Skills, helper agents and kit docs are installed for every agent: no Claude-only wording outside the allow-list."""
+    BAD = ("Claude", "CLAUDE_PROJECT_DIR", "`!", ".claude/")
+    # file -> reason it may name Claude (agent-specific code, not shared text)
+    ALLOW = {"agent-notes/claude.md": "the Claude notes",
+             "bin/ob_agents.py": "install code for the Claude agent",
+             "bin/ob_hook.py": "Claude adapter: env var and the `! <command>` deny reason",
+             "bin/guard_core.py": "protects Claude's own settings files",
+             "bin/ob_status.py": "reads CLAUDE_PROJECT_DIR as a fallback"}
+
+    def test_text_is_agent_neutral(self):
+        import tokenize
+        t = ROOT / "template"
+        bad = []
+        for f in sorted(t.rglob("*")):
+            rel = f.relative_to(t / "kit").as_posix() if f.is_relative_to(t / "kit") else f.relative_to(t).as_posix()
+            if rel in self.ALLOW or f.suffix not in (".md", ".py"):
+                continue
+            if f.suffix == ".md":
+                texts = [f.read_text()]
+            else:
+                with open(f, "rb") as fh:
+                    texts = [tok.string for tok in tokenize.tokenize(fh.readline) if tok.type == tokenize.STRING]
+            bad += [f"{rel}: {w}" for w in self.BAD if any(w in x for x in texts)]
+        self.assertEqual(bad, [])
+
+    def test_skills_mention_browser(self):
+        sk = ROOT / "template/skills"
+        for name in ("ob-start", "ob-debug", "ob-deploy", "ob-customize"):
+            t = (sk / name / "SKILL.md").read_text()
+            self.assertIn("ob-browser", t, name)
+            self.assertNotRegex(t, r"(?<![-\w])playwright(?![-\w])", name)
+        start = (sk / "ob-start/SKILL.md").read_text()
+        for w in ("ob-pos-browser", "browser login-done", "POS browser:", "org.openbravo.retail.posterminal"):
+            self.assertIn(w, start)
+        rules = (ROOT / "template/kit/rules.md").read_text()
+        for w in ("password", "ob-browser", "ob-pos-browser"):
+            self.assertIn(w, rules)
+        for n in ("codex", "antigravity"):
+            self.assertIn("browser", (ROOT / f"template/kit/agent-notes/{n}.md").read_text().lower(), n)
+        readme = (ROOT / "README.md").read_text()
+        for w in ("--browser", "node 20", "profile lock", "login-done", "--allow-unguarded", "WebSQL"):
+            self.assertIn(w, readme)
+
+    def test_skills_have_frontmatter(self):
+        for f in (ROOT / "template/skills").glob("ob-*/SKILL.md"):
+            head = f.read_text().split("---")[1]
+            self.assertRegex(head, r"(?m)^name: ob-")
+            self.assertRegex(head, r"(?m)^description: \S")
 
 
 if __name__ == "__main__":

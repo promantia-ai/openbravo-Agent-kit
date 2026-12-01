@@ -1,0 +1,12 @@
+{
+  "artifactDirectoryPath": "<artifactDirectoryPath>",
+  "conversationId": "<conversationId>",
+  "cwd": "/OB",
+  "hookEventName": "SessionStart",
+  "lastUserInput": "follow the steps in spike-prompt.txt",
+  "modelName": "gemini-3.8-flash-high",
+  "transcriptPath": "<transcriptPath>",
+  "workspacePaths": [
+    "/OB"
+  ]
+}

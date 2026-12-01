@@ -1,0 +1,21 @@
+{
+  "artifactDirectoryPath": "<artifactDirectoryPath>",
+  "conversationId": "<conversationId>",
+  "cwd": "/OB",
+  "error": "",
+  "hookEventName": "PostToolUse",
+  "lastUserInput": "follow the steps in spike-prompt.txt",
+  "modelName": "gemini-3.8-flash-high",
+  "stepIdx": 3,
+  "toolCall": {
+    "args": {
+      "Path": "/OB/spike-prompt.txt"
+    },
+    "id": "<id>",
+    "name": "read_file"
+  },
+  "transcriptPath": "<transcriptPath>",
+  "workspacePaths": [
+    "/OB"
+  ]
+}

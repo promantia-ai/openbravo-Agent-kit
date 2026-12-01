@@ -1,0 +1,41 @@
+{
+  "cwd": "/OB",
+  "duration_ms": 9,
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "PostToolUse",
+  "permission_mode": "auto",
+  "prompt_id": "1c31e68a-4ca4-4dad-b6c2-5eefc2f36473",
+  "scratchpad_dir": "<scratchpad_dir>",
+  "session_id": "<session_id>",
+  "tool_input": {
+    "file_path": "/OB/spike2/a.txt",
+    "new_string": "two",
+    "old_string": "one",
+    "replace_all": false
+  },
+  "tool_name": "Edit",
+  "tool_response": {
+    "filePath": "/OB/spike2/a.txt",
+    "newString": "two",
+    "oldString": "one",
+    "originalFile": "one\n",
+    "replaceAll": false,
+    "structuredPatch": [
+      {
+        "lines": [
+          "-one",
+          "+two"
+        ],
+        "newLines": 1,
+        "newStart": 1,
+        "oldLines": 1,
+        "oldStart": 1
+      }
+    ],
+    "userModified": false
+  },
+  "tool_use_id": "<tool_use_id>",
+  "transcript_path": "<transcript_path>"
+}

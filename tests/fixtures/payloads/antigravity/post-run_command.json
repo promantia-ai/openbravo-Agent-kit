@@ -1,0 +1,23 @@
+{
+  "artifactDirectoryPath": "<artifactDirectoryPath>",
+  "conversationId": "<conversationId>",
+  "cwd": "/OB",
+  "error": "",
+  "hookEventName": "PostToolUse",
+  "lastUserInput": "follow the steps in spike-prompt.txt",
+  "modelName": "gemini-3.8-flash-high",
+  "stepIdx": 16,
+  "toolCall": {
+    "args": {
+      "CommandLine": "ls spike",
+      "WaitMsBeforeAsync": 5000,
+      "toolSummary": "List spike directory"
+    },
+    "id": "<id>",
+    "name": "run_command"
+  },
+  "transcriptPath": "<transcriptPath>",
+  "workspacePaths": [
+    "/OB"
+  ]
+}

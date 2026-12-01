@@ -1,6 +1,8 @@
 """Instance setup: link planning/applying, export round trip, properties edits, JDK diagnosis, printed commands."""
 import io
+import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -13,8 +15,11 @@ import test_instance  # noqa: E402
 from test_pack import module  # noqa: E402
 
 sys.path.insert(0, str(test_instance.BIN))
+import ob_agents  # noqa: E402
 import ob_deploy  # noqa: E402
+import ob_hook  # noqa: E402
 import ob_setup  # noqa: E402
+import ob_status  # noqa: E402
 
 
 def quiet(fn, *args):
@@ -29,6 +34,7 @@ class SetupTest(unittest.TestCase):
 
     def setUp(self):
         self.setUp_instance()
+        self.out = self.ob / ".openbravo-kit"  # the kit inside the instance, as install.py lays it out
         self.scan("--confirm-suggested")
         ob_deploy.HERE = self.out
         self.cfg = ob_deploy.load_cfg()
@@ -172,7 +178,7 @@ class SetupTest(unittest.TestCase):
         rc, out = quiet(ob_setup.cmd_commands, self.cfg, Namespace(dump="/tmp/x.backup"))
         self.assertIn("createdb -w -h localhost -p 5432 -U u db", out)  # -w: never hang on a password prompt
         self.assertIn("pg_restore -w", out)
-        self.assertIn("! sudo -u postgres createuser --login --createdb --createrole --pwprompt u", out)
+        self.assertIn("[you] sudo -u postgres createuser --login --createdb --createrole --pwprompt u", out)
         self.assertIn("pgpass --apply", out)
         self.assertNotIn("ant setup", out)  # properties exist already
         # never deployed here: a clean first build instead of trusting old build/ output
@@ -191,7 +197,7 @@ class SetupTest(unittest.TestCase):
         (self.ob / "build.xml").write_text('<project><configurationApp nonInteractive="${nonInteractive}"/></project>')
         rc, out = quiet(ob_setup.cmd_commands, self.cfg, Namespace(dump="/tmp/x.backup"))
         self.assertIn("ant setup -DnonInteractive=true -DacceptLicense=true", out)
-        self.assertIn("! python3 .claude/openbravo/bin/ob_setup.py properties --set bbdd.url=", out)
+        self.assertIn("[you] python3 .openbravo-kit/bin/ob_setup.py properties --set bbdd.url=", out)
         self.assertIn("run `ob_setup.py commands` again", out)
         self.assertNotIn("createdb", out)
         (self.ob / "build.xml").write_text("<project/>")  # release with an interactive-only setup
@@ -252,10 +258,363 @@ class SetupTest(unittest.TestCase):
         self.assertIn("server_mode not set", out)
         self.assertIn("Eclipse's server is running this webapp", out)
 
+    def doctor(self, *agents):
+        self.cfg["agents"] = list(agents)
+        return quiet(ob_setup.cmd_check, self.cfg, Namespace())[1]
+
+    def install(self, *agents):
+        for a in agents:
+            ok, msgs = ob_agents.install_agent(a, self.ob, self.cfg)
+            self.assertTrue(ok, msgs)
+
+    def fire(self, agent, *events):
+        """What ob_hook records when the agent's hooks run."""
+        for ev in events:
+            ob_hook.stamp(ob_hook.Event("session", "" if ev == "session" else "Bash", [], "", str(self.ob), self.ob),
+                          agent, ev)
+
+    def test_doctor_missing_hook_entry(self):
+        self.install("claude", "codex")
+        self.fire("claude", "pre", "session")
+        self.fire("codex", "pre", "session")
+        out = self.doctor("claude", "codex")
+        self.assertNotIn("missing", out)
+        f = self.ob / ".codex/hooks.json"
+        hooks = json.loads(f.read_text())
+        del hooks["hooks"]["PreToolUse"]
+        f.write_text(json.dumps(hooks))
+        out = self.doctor("claude", "codex")
+        self.assertIn("codex: the kit's hook entries are missing from .codex/hooks.json (pre)", out)
+        self.assertNotIn("claude: the kit's hook entries", out)
+        (self.ob / ".claude/settings.local.json").unlink()
+        self.assertIn("claude: the kit's hook entries are missing from .claude/settings.local.json (pre, post, session)",
+                      self.doctor("claude"))
+
+    def test_doctor_reports_hook_errors(self):
+        self.assertNotIn("hook-errors.log", self.doctor("claude"))
+        for i in range(1, 5):
+            ob_hook.log(self.ob, f"codex pre Bash: problem {i}")
+        out = self.doctor("codex")
+        self.assertIn("hook-errors.log", out)
+        self.assertNotIn("problem 1", out)
+        for i in (2, 3, 4):
+            self.assertIn(f"codex pre Bash: problem {i}", out)
+
+    def test_doctor_stale_stamp_after_config_change(self):
+        self.install("codex")
+        stale = "hooks have not fired for codex since the hook config changed"
+        self.assertIn(stale, self.doctor("codex"))  # never ran
+        self.assertIn("/hooks", self.doctor("codex"))
+        self.fire("codex", "session")
+        self.assertIn(stale, self.doctor("codex"))  # session ran, no tool call seen yet
+        self.fire("codex", "pre")
+        self.assertNotIn(stale, self.doctor("codex"))
+        f = self.ob / ".codex/hooks.json"
+        hooks = json.loads(f.read_text())
+        hooks["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": "echo mine"}]}]
+        f.write_text(json.dumps(hooks))  # the developer's own hook: the kit's entries are unchanged
+        self.assertNotIn(stale, self.doctor("codex"))
+        hooks["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 9
+        f.write_text(json.dumps(hooks))  # a kit entry changed after the last stamp: Codex wants a new /hooks approval
+        self.assertIn(stale, self.doctor("codex"))
+        self.fire("codex", "session")  # a session start alone does not show the tool hooks fire again
+        self.assertIn(stale, self.doctor("codex"))
+        self.fire("codex", "pre")
+        self.assertNotIn(stale, self.doctor("codex"))
+
+    def test_doctor_still_firing_after_refresh(self):
+        """refresh rewrites Claude's additionalDirectories; the kit's hook entries (and so the stamp) are unchanged."""
+        self.install("claude")
+        self.fire("claude", "pre", "session")
+        self.assertIn("claude: hooks in place and firing", self.doctor("claude"))
+        extra = self.t / "elsewhere"
+        extra.mkdir()
+        self.cfg["custom_roots"] = [str(extra)]
+        self.assertEqual(ob_agents.refresh(self.ob, self.cfg), [])
+        self.assertIn(str(extra), (self.ob / ".claude/settings.local.json").read_text())
+        self.assertIn("claude: hooks in place and firing", self.doctor("claude"))
+
+    def browser_cfg(self, node="v22.1.0", **over):
+        bin_ = self.t / "nodebin"
+        bin_.mkdir(exist_ok=True)
+        (bin_ / "node").write_text(f"#!/bin/sh\necho {node}\n")
+        (bin_ / "node").chmod(0o755)
+        (bin_ / "npx").write_text("#!/bin/sh\n")
+        (bin_ / "npx").chmod(0o755)
+        chrome = self.t / "chrome"
+        chrome.write_text("#!/bin/sh\n")
+        chrome.chmod(0o755)
+        self.cfg["browser"] = {"enabled": True, "npx": str(bin_ / "npx"), "backoffice_executable": str(chrome),
+                               "pos": {"storage": "WebSQL", "choice": "old", "reason": "WebSQL per terminal",
+                                       "ob_version": "PR19Q3.4", "mismatch": ""}, **over}
+        self.cfg["browser"]["pos_executable"] = self.cfg["browser"].get("pos_executable", str(chrome))
+
+    def test_doctor_pos_line(self):
+        self.browser_cfg()
+        out = self.doctor("claude")
+        self.assertIn("PR19Q3.4 · POS storage WebSQL → POS browser: old (WebSQL per terminal)", out)
+        self.assertIn("node v22.1.0", out)
+
+    def test_doctor_mismatch_problem(self):
+        self.browser_cfg()
+        self.cfg["browser"]["pos"]["mismatch"] = "the terminal needs WebSQL but the code is WASM only"
+        out = self.doctor("claude")
+        self.assertIn("the terminal needs WebSQL but the code is WASM only", out.split("Problems")[-1])
+
+    def test_doctor_old_node_problem(self):
+        self.browser_cfg(node="v18.19.0")
+        self.assertIn("node v18.19.0", self.doctor("claude").split("Problems")[-1])
+
+    def test_doctor_missing_chromium_problem(self):
+        self.browser_cfg(pos_executable=str(self.t / "nope"))
+        probs = self.doctor("claude").split("Problems")[-1]
+        self.assertIn("ob_setup.py browser install", probs)
+        self.assertIn("POS", probs)
+
+    def test_doctor_missing_backoffice_is_a_note(self):  # install falls back to the system Chrome
+        self.browser_cfg(backoffice_executable="")
+        ok, probs = self.doctor("claude").split("Problems")[0], self.doctor("claude").split("Problems")[-1]
+        self.assertIn("system Chrome", ok)
+        self.assertNotIn("backoffice Chromium", probs)
+
+    def test_doctor_antigravity_browser_line(self):
+        self.browser_cfg()
+        self.assertIn("antigravity: no browser (its MCP config is global only)", self.doctor("antigravity"))
+
+    def test_browser_install_refreshes_agent_files(self):
+        from unittest import mock
+        self.browser_cfg()
+        self.install("claude")
+        with mock.patch.object(ob_setup.ob_browser, "install_browsers", return_value=[]), \
+                mock.patch.object(ob_setup.ob_agents, "refresh", return_value=[]) as refresh:
+            rc, out = quiet(ob_setup.cmd_browser, self.cfg, Namespace(action="install"))
+        self.assertEqual(rc, 0)
+        refresh.assert_called_once()
+        self.assertEqual(Path(refresh.call_args.args[0]).resolve(), self.ob.resolve())
+        self.assertNotIn("rerun install.py", out)
+
+    def test_doctor_profile_lock_message(self):
+        self.browser_cfg()
+        prof = self.out / "browser/profile"
+        prof.mkdir(parents=True)
+        os.symlink(f"host-{os.getpid()}", prof / "SingletonLock")
+        out = self.doctor("claude")
+        self.assertIn("the agent's browser is in use by another session (profile lock)", out)
+        (prof / "SingletonLock").unlink()
+        os.symlink("host-999999999", prof / "SingletonLock")
+        out = self.doctor("claude")
+        self.assertNotIn("in use by another session", out)
+        self.assertIn("stale lock", out)
+
+    def test_doctor_browser_survives_bad_files(self):
+        from unittest import mock
+        self.browser_cfg()
+        home = self.t / "home"
+        pkg = home / ".npm/_npx/abc/node_modules/@playwright/mcp/package.json"
+        pkg.parent.mkdir(parents=True)
+        self.cfg["browser"]["npx"] = str(self.t / "no/npx")
+        for text, mcp in (('{"vers', "[]"), ("[]", '{"mcpServers": 5}'), ("null", "[]"), ('"x"', "[]")):
+            pkg.write_text(text)  # interrupted download, or JSON that is not an object
+            (self.ob / ".mcp.json").write_text(mcp)
+            with mock.patch.dict(os.environ, {"HOME": str(home), "PATH": "/nonexistent"}):
+                out = self.doctor("claude")
+            self.assertIn("first browser start downloads @playwright/mcp@", out, text)
+            self.assertIn("node not found", out)
+
+    def test_doctor_browser_off_line(self):
+        self.assertIn("browser: off (install.py --browser to add)", self.doctor("claude"))
+        self.browser_cfg()
+        self.assertNotIn("browser: off", self.doctor("claude"))
+
+    def test_doctor_no_git_core_detection_off(self):
+        self.assertNotIn("core-change detection is off", self.doctor("claude"))
+        shutil.rmtree(self.ob / ".git")
+        self.assertIn("core-change detection is off", self.doctor("claude"))
+
+    def test_doctor_antigravity_paths(self):
+        self.cfg["tomcat"] = {"catalina_base": str(self.t / "tomcat")}
+        self.install("antigravity")
+        out = self.doctor("antigravity")
+        self.assertIn(f"write_file({self.repo_a})", out)
+        self.assertIn(f"write_file({self.t / 'tomcat'})", out)
+        self.assertNotIn(f"write_file({self.repo_b})", out)  # vendor stays read-only
+        self.assertIn("cannot read Antigravity's permission settings", out)
+        self.assertIn("restart agy", out)
+
+    def test_doctor_core_changes_since_session_start(self):
+        ob_hook.save_baseline(self.ob, ob_hook.core_status(self.ob))
+        self.assertNotIn("core files changed", self.doctor("claude"))
+        (self.ob / "src-core/Hack.java").write_text("x")
+        self.assertIn("src-core/Hack.java", self.doctor("claude"))
+
+    def test_doctor_guard_drops_since_session_start(self):
+        ob_hook.save_guard_baseline(self.ob, ob_hook.guard_paths(self.ob))
+        self.assertNotIn("no longer protects", self.doctor("claude"))
+        self.scan("--repo-role", f"{self.repo_b}=custom", tty=True)
+        self.assertIn(f"no longer protects {self.repo_b}", self.doctor("claude"))
+
     def test_properties_never_print_passwords(self):
         rc, out = quiet(ob_setup.cmd_properties, self.cfg, Namespace(set=["bbdd.password=s3cret"], apply=False))
         self.assertNotIn("s3cret", out)
         self.assertIn("'***'", out)
+
+    # ---------------------------------------------------------------- setup profile
+    def export_profile(self):
+        subprocess.run(["git", "-C", str(self.repo_a), "remote", "add", "origin", "https://example.com/Acme/custom-a.git"], check=True)
+        subprocess.run(["git", "-C", str(self.repo_b), "remote", "add", "origin", "git@example.com:ob/posterminal.git"], check=True)
+        (self.out / "module-roles.md").write_text("# Custom module roles\n\n- `com.acme.pos`: POS screens\n")
+        arch = self.ob / "docs/ob/architecture.md"
+        arch.parent.mkdir(parents=True)
+        arch.write_text("# Architecture\n\n## Project context\n### Version and stack\n- 19Q3, Web POS\n### Terms\n- RR: return receipt\n")
+        prof = self.t / "ob-profile.json"
+        quiet(ob_setup.cmd_profile_export, self.cfg, Namespace(out=str(prof)))
+        return prof
+
+    def target(self):
+        """A second instance on 'another machine': repo A cloned under another folder name with an ssh remote, repo B missing."""
+        tgt = self.t / "other/openbravo"
+        (tgt / "src-core").mkdir(parents=True)
+        (tgt / "build.xml").write_text("<project/>")
+        (tgt / "config").mkdir()
+        (tgt / "config/Openbravo.properties").write_text("context.name=openbravo\nbbdd.sid=x\nbbdd.user=u\nbbdd.password=mine\n")
+        (tgt / "modules").mkdir()
+        (tgt / "docs/ob").mkdir(parents=True)
+        (tgt / "docs/ob/architecture.md").write_text("# Architecture\n\n## Project context\n### Version and stack\n\n### Terms\n- mine\n\n## Other\n")
+        clones = self.t / "other/git"
+        shutil.copytree(self.repo_a, clones / "acme-custom")
+        subprocess.run(["git", "-C", str(clones / "acme-custom"), "remote", "set-url", "origin", "git@example.com:acme/custom-a"], check=True)
+        kit = tgt / ".openbravo-kit"
+        kit.mkdir()
+        (kit / "config.json").write_text(json.dumps({"openbravo_root": str(tgt)}))
+        ob_deploy.HERE = kit
+        return tgt, clones, ob_deploy.load_cfg()
+
+    def test_profile_export_has_no_secrets_or_local_paths(self):
+        p = json.loads(self.export_profile().read_text())
+        self.assertNotIn(str(self.t), json.dumps(p))
+        self.assertEqual(p["properties"], {"context.name": "myctx", "deploy.mode": "class", "bbdd.sid": "db", "bbdd.user": "u"})
+        repos = {r["id"]: r for r in p["repos"]}
+        self.assertEqual(set(repos), {"example.com/acme/custom-a", "example.com/ob/posterminal"})
+        self.assertEqual(repos["example.com/acme/custom-a"]["role"], "custom")
+        self.assertIn({"javapackage": "com.acme.pos", "repo": "example.com/acme/custom-a", "path": "com.acme.pos"}, p["links"])
+        self.assertIn("com.acme.local", p["local_modules"])
+        self.assertEqual(p["notes"]["project_context"]["Terms"], "- RR: return receipt")
+
+    def test_profile_apply_reproduces_the_setup(self):
+        prof = self.export_profile()
+        tgt, clones, cfg = self.target()
+        args = Namespace(file=str(prof), repos_dir=[str(clones)], dump=None, apply=False)
+        rc, out = quiet(ob_setup.cmd_profile_apply, cfg, args)
+        self.assertEqual(rc, 0)
+        self.assertEqual(list((tgt / "modules").iterdir()), [])  # dry run changes nothing
+        self.assertIn("context.name=openbravo", (tgt / "config/Openbravo.properties").read_text())
+        args.apply = True
+        rc, out = quiet(ob_setup.cmd_profile_apply, cfg, args)
+        self.assertEqual((tgt / "modules/com.acme.pos").resolve(), (clones / "acme-custom/com.acme.pos").resolve())
+        self.assertTrue((tgt / "modules/com.acme.util").is_symlink())
+        props = (tgt / "config/Openbravo.properties").read_text()
+        self.assertIn("context.name=myctx", props)
+        self.assertIn("bbdd.password=mine", props)  # never carried
+        self.assertRegex(out, r"\[you\] git clone -b \S+ git@example.com:ob/posterminal.git ")  # repo B is missing: printed, not run
+        self.assertIn("1 module(s) wait for a missing repo", out)
+        self.assertIn(f"[you] python3 .openbravo-kit/bin/ob_scan.py --custom-prefix com.acme --repo-role "
+                      f"{os.path.realpath(clones / 'acme-custom')}=custom", out)
+        self.assertIn("missing here, copy by hand", out)
+        arch = (tgt / "docs/ob/architecture.md").read_text()
+        self.assertIn("### Version and stack\n- 19Q3, Web POS\n", arch)
+        self.assertIn("### Terms\n- mine", arch)  # written answers are never replaced
+        self.assertNotIn("return receipt", arch)
+        self.assertLess(arch.index("19Q3"), arch.index("## Other"))
+        self.assertIn("`com.acme.pos`: POS screens", (tgt / ".openbravo-kit/module-roles.md").read_text())
+        rc, again = quiet(ob_setup.cmd_profile_apply, cfg, args)  # rerun: nothing new to do
+        self.assertNotIn("Project context:", again)
+        self.assertEqual(arch, (tgt / "docs/ob/architecture.md").read_text())
+
+    def test_profile_export_prints_the_handover_and_is_not_pending_at_its_source(self):
+        quiet(ob_setup.cmd_profile_export, self.cfg, Namespace(out=None))  # default: .openbravo-kit/ob-profile.json
+        self.assertTrue((self.out / "ob-profile.json").is_file())
+        self.assertFalse(any("setup profile" in t for t in ob_status.open_steps(self.out, self.ob / "docs/ob/architecture.md")))
+        _, out = quiet(ob_setup.cmd_profile_export, self.cfg, Namespace(out=None))
+        self.assertIn("same Openbravo setup as mine", out)
+        self.assertIn("install.py <your instance> --profile <path to>/ob-profile.json", out)
+        self.assertIn("type /ob-start", out)
+
+    def test_profile_waits_in_the_reminder_until_applied(self):
+        prof = self.export_profile()
+        tgt, clones, cfg = self.target()
+        shutil.copy(prof, tgt / ".openbravo-kit/ob-profile.json")
+        steps = lambda: ob_status.open_steps(tgt / ".openbravo-kit", tgt / "docs/ob/architecture.md")  # noqa: E731
+        self.assertIn("apply the setup profile .openbravo-kit/ob-profile.json", steps())
+        args = Namespace(file=None, repos_dir=[str(clones)], dump=None, apply=True)  # found without naming it
+        _, out = quiet(ob_setup.cmd_profile_apply, cfg, args)
+        self.assertIn("Profile not finished: 1 repo(s) missing", out)  # repo B not cloned yet
+        self.assertIn("apply the setup profile .openbravo-kit/ob-profile.json", steps())
+        shutil.copytree(self.repo_b, clones / "posterminal")
+        _, out = quiet(ob_setup.cmd_profile_apply, ob_deploy.load_cfg(), args)
+        self.assertIn("Profile applied", out)
+        self.assertTrue((tgt / "modules/org.openbravo.retail.posterminal").is_symlink())
+        self.assertFalse(any("setup profile" in t for t in steps()))
+
+    def test_profile_apply_without_a_profile(self):
+        self.export_profile()  # elsewhere (self.t), not in the target instance
+        tgt, clones, cfg = self.target()
+        rc, out = quiet(ob_setup.cmd_profile_apply, cfg, Namespace(file=None, repos_dir=[], dump=None, apply=False))
+        self.assertEqual(rc, 2)
+        self.assertIn("No setup profile given", out)
+
+    def test_profile_apply_ignores_keys_it_does_not_own(self):
+        prof = self.export_profile()
+        p = json.loads(prof.read_text())
+        p["properties"].update({"source.path": "/evil", "bbdd.user": "u\nbbdd.password=x"})
+        prof.write_text(json.dumps(p))
+        tgt, clones, cfg = self.target()
+        rc, out = quiet(ob_setup.cmd_profile_apply, cfg, Namespace(file=str(prof), repos_dir=[str(clones)], dump=None, apply=True))
+        props = (tgt / "config/Openbravo.properties").read_text()
+        self.assertNotIn("/evil", props)
+        self.assertIn("bbdd.password=mine\n", props)
+        self.assertNotIn("bbdd.password=x", props)
+        self.assertIn("ignored (not setup keys, or not plain values): bbdd.user, source.path", out)
+
+    def browser_steps(self, **b):
+        f = self.out / "config.json"
+        c = json.loads(f.read_text())
+        c["setup_done"] = True
+        c["browser"] = b
+        f.write_text(json.dumps(c))
+        return [t for t in ob_status.open_steps(self.out, self.ob / "docs/ob/architecture.md") if "browser" in t]
+
+    def test_status_browser_step_open(self):
+        self.assertEqual(self.browser_steps(enabled=True, pos={"choice": "none"}), ["log in once in the agent's browser"])
+        self.assertEqual(self.browser_steps(enabled=True, pos={"choice": "old"}),
+                         ["log in once in the agent's browser and link a POS terminal"])
+        self.assertEqual(self.browser_steps(enabled=True), ["log in once in the agent's browser"])
+
+    def test_status_browser_step_after_the_login_check(self):
+        f = self.out / "config.json"
+        c = json.loads(f.read_text())
+        c.update(setup_done=False, browser={"enabled": True})
+        f.write_text(json.dumps(c))
+        steps = ob_status.open_steps(self.out, self.ob / "docs/ob/architecture.md")
+        self.assertLess(steps.index("environment check, first build and login"),
+                        steps.index("log in once in the agent's browser"))
+
+    def test_status_browser_step_closed_after_login_done(self):
+        self.assertEqual(self.browser_steps(enabled=True, login_done=True, pos={"choice": "old"}), [])
+
+    def test_status_browser_step_absent_when_disabled(self):
+        self.assertEqual(self.browser_steps(enabled=False), [])
+        self.assertEqual(self.browser_steps(), [])
+
+    def test_pos_browser_line_keeps_the_empty_heading_count(self):
+        arch = self.ob / "docs/ob/architecture.md"
+        arch.parent.mkdir(parents=True, exist_ok=True)
+        arch.write_text("## Project context\n### Terms\n\n### Local data and test setup\n- POS browser: 117\n")
+        todo = lambda: [t for t in ob_status.open_steps(self.out, arch) if "context interview" in t]  # noqa: E731
+        self.assertEqual(todo(), ["project context interview (1 heading(s) empty)"])
+
+    def test_repo_key(self):
+        for url in ("https://u@Example.com/acme/a.git", "git@example.com:acme/a", "ssh://git@example.com/acme/a/"):
+            self.assertEqual(ob_setup.repo_key(url), "example.com/acme/a")
 
 
 if __name__ == "__main__":

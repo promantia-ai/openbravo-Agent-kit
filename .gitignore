@@ -3,3 +3,5 @@ __pycache__/
 # local notes for developing the kit (name client projects and machine paths): kept out of the repo
 handoff-openbravo-claude-starter.md
 docs/superpowers/
+# browser profiles and snapshots if a browser ever runs from the source checkout: cookies, page text
+template/kit/browser/

@@ -1,0 +1,28 @@
+{
+  "session_id": "4f821af0-b368-4a88-90b6-a530b4dd03ce",
+  "transcript_path": "/WS/.transcript/4f821af0-b368-4a88-90b6-a530b4dd03ce.jsonl",
+  "cwd": "/WS",
+  "prompt_id": "bb105638-227d-4f51-a416-68619b50d578",
+  "permission_mode": "default",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__ob-browser__browser_click",
+  "tool_input": {
+    "target": "e5",
+    "element": "Complete button"
+  },
+  "tool_response": [
+    {
+      "type": "text",
+      "text": "### Ran Playwright code\n```js\nawait page.getByRole('button', { name: 'Complete' }).click();\n```\n### Page\n- Page URL: http://localhost:8791/\n- Page Title: done\n- Console: 1 errors, 0 warnings\n### Snapshot\n- [Snapshot](../out/page-2026-11-26T07-01-12-002Z.yml)"
+    }
+  ],
+  "tool_use_id": "toolu_01CjrEFG118yBwqjPomjTBNv",
+  "duration_ms": 562,
+  "mcp_server": {
+    "name": "ob-browser",
+    "source": "project"
+  }
+}
